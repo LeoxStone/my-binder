@@ -103,12 +103,35 @@ def card_kingdom():
     return {}, None
 
 
-def is_main(card, size):
-    """In the numbered main set, as opposed to alternate-art and promo extras."""
-    n = card["collector_number"]
-    if not size:
-        return not card.get("promo") and not card.get("variation")
-    return n.isascii() and n.isdigit() and int(n) <= size
+FANCY = {"showcase", "extendedart", "inverted", "shatteredglass"}
+
+
+def is_fancy(c):
+    """A special treatment: alternate frame, borderless, promo and so on."""
+    return bool(c.get("promo") or c.get("variation") or c.get("border_color") == "borderless"
+                or "boosterfun" in (c.get("promo_types") or []) or FANCY & set(c.get("frame_effects") or []))
+
+
+def number(n):
+    return int(n) if n.isascii() and n.isdigit() else None
+
+
+def main_numbers(rows, size):
+    """Collector numbers in the main set. rows: [(number text, name, fancy)].
+
+    Newer sets have no printed size. There the extras are numbered after the main
+    set, so it ends at the first special version of a card that also has a plain one.
+    """
+    if size:
+        return {n for n, _, _ in rows if number(n) is not None and number(n) <= size}
+    plain = {name for _, name, fancy in rows if not fancy}
+    twins = {n for n, name, fancy in rows if fancy and name in plain}
+    end = min((number(n) for n in twins if number(n) is not None), default=None)
+    if end is not None:
+        main = {n for n, _, _ in rows if number(n) is not None and number(n) < end}
+        if len({name for n, name, _ in rows if n in main}) * 2 >= len({name for _, name, _ in rows}):
+            return main
+    return {n for n, _, _ in rows if n not in twins}
 
 
 def image(card):
@@ -137,16 +160,16 @@ def build(cards, sets, ck, source, out, now):
             c["id"], c["collector_number"], c["name"], c["rarity"][0],
             num(p.get("usd")), num(p.get("usd_foil")), num(p.get("usd_etched")),
             kn[0], kf[0], kn[1], kf[1], c.get("tcgplayer_id") or c.get("tcgplayer_etched_id") or 0,
-            int(is_main(c, s.get("printed_size"))), bits, image(c)])
+            int(is_fancy(c)), bits, image(c)])
         index[c["name"]].append(f'{c["set"]}:{c["collector_number"]}')
     order = lambda r: (int(re.sub(r"[^0-9]", "", r[1]) or 0), r[1])
     listing = []
     for code, rows in by_set.items():
         rows.sort(key=order)
-        if not any(r[12] for r in rows):
-            for r in rows:
-                r[12] = 1
         s = info[code]
+        main = main_numbers([(r[1], r[2], r[12]) for r in rows], s.get("printed_size"))
+        for r in rows:
+            r[12] = int(not main or r[1] in main)
         listing.append([code, s["name"], s.get("released_at") or "", s["set_type"],
                         sum(r[12] for r in rows), len(rows), s.get("icon_svg_uri") or ""])
         # "con" and friends cannot be file names on Windows, hence the prefix
@@ -178,6 +201,9 @@ def main():
     raw = fetch(entry.get("jsonl_download_uri") or entry["download_uri"])
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     n_sets, n_cards = build(iter_cards(raw), sets, ck, source, out, now)
+    listing = json.loads((Path(out) / "sets.json").read_text("utf-8"))["sets"]
+    for s in [s for s in listing if s[3] in ("core", "expansion", "masters")][:40]:
+        print(f"  {s[0]} {s[1]}: main {s[4]} of {s[5]}")
     print(f"{n_sets} sets, {n_cards} cards, {len(ck)} Card Kingdom prices from {source}")
     if n_cards < 50000:
         sys.exit("Far fewer cards than expected; not publishing.")
