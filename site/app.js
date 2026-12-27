@@ -167,9 +167,12 @@ function showMore() {
 // ---- scanner -----------------------------------------------------------
 const cam = $('cam'), hint = t => $('hint').textContent = t;
 let wake, stream, timer, watcher, busy = false, last = null, tries = 0, lastTry = 0, session = { n: 0, tcg: 0, ck: 0 };
-function crop(src, w, h, box) { // canvas holding just the framed card
-  const c = document.createElement('canvas'); c.height = Math.min(1400, Math.round(box.h)); c.width = Math.round(c.height * RATIO);
-  c.getContext('2d').drawImage(src, box.x, box.y, box.w, box.h, 0, 0, c.width, c.height); return c;
+// The framed card plus some room around it, so its edges can be found when it's turned
+function crop(src, w, h, box) {
+  const m = box.h * .16, x = Math.max(0, box.x - m), y = Math.max(0, box.y - m), W = Math.min(w, box.x + box.w + m) - x, H = Math.min(h, box.y + box.h + m) - y;
+  const k = Math.min(1, 1300 / box.h), c = document.createElement('canvas'); c.width = Math.round(W * k); c.height = Math.round(H * k);
+  c.getContext('2d', { willReadFrequently: true }).drawImage(src, x, y, W, H, 0, 0, c.width, c.height);
+  return { shot: c, box: { x: (box.x - x) * k, y: (box.y - y) * k, w: box.w * k, h: box.h * k } };
 }
 function grab() {
   const v = cam.getBoundingClientRect(), f = $('frame').getBoundingClientRect(), k = Math.max(v.width / cam.videoWidth, v.height / cam.videoHeight);
@@ -196,22 +199,22 @@ async function start() {
     if (busy || !cam.videoWidth || sheet.open || document.hidden) return;
     const b = grab(), small = document.createElement('canvas'); small.width = 48; small.height = 67;
     small.getContext('2d').drawImage(cam, b.x, b.y, b.w, b.h, 0, 0, 48, 67);
-    if (watcher.tick(small) && $('auto').checked && Date.now() - lastTry > 500) shoot(true);
-  }, 180);
+    if (watcher.tick(small) && $('auto').checked && Date.now() - lastTry > 250) shoot(true);
+  }, 120);
 }
 function stop() {
   clearInterval(timer); wake?.release().catch(() => {}); wake = null; stream?.getTracks().forEach(t => t.stop()); stream = null; cam.srcObject = null;
   $('start').hidden = false; $('torch').hidden = true; $('torch').setAttribute('aria-pressed', 'false'); hint('Tap Start to scan');
 }
 const shoot = auto => stream && cam.videoWidth ? read(crop(cam, cam.videoWidth, cam.videoHeight, grab()), auto) : hint('Start the camera first');
-async function read(canvas, auto) {
+async function read({ shot, box }, auto) {
   if (busy) return;
   busy = true; $('seen').textContent = ''; hint('Reading…');
   try {
-    const r = await identify(canvas, $('lock').value || null, n => $('seen').textContent = n);
+    const r = await identify(shot, box, $('lock').value || null, n => $('seen').textContent = n);
     if (!r) {
       if (++tries >= 4 && auto) { watcher.armed = false; tries = 0; hint('Can’t read it. Try more light, or use Find.'); }
-      else hint(auto ? 'Hold it flat and fill the frame' : 'Couldn’t read that one. Try again closer.');
+      else hint(auto ? 'Still looking. Move a little closer' : 'Couldn’t read that one. Try again closer.');
       return;
     }
     tries = 0; if (watcher) watcher.armed = false;
@@ -267,7 +270,7 @@ function route() {
   $('scan').hidden = !scan; view.hidden = scan; view.onclick = null; scrollTo(0, 0);
   for (const a of document.querySelectorAll('nav a')) a.hash === '#' + (h.startsWith('set-') ? 'sets' : h) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   const fail = e => { console.error(e); view.innerHTML = '<p class="pad">That didn’t load. Check your connection and try again.</p>'; };
-  if (scan) return;
+  if (scan) { prepare().catch(() => {}); return; } // load the reader before the camera starts
   Promise.resolve(h.startsWith('set-') ? showSet(h.slice(4)) : h === 'find' ? showFind() : h === 'more' ? showMore() : showSets()).catch(fail);
 }
 try {
