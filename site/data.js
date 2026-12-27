@@ -1,0 +1,144 @@
+// Card data (built daily by tools/build.py) and the collection, which lives only on this phone.
+const COLS = ['id', 'num', 'name', 'rar', 'tn', 'tf', 'te', 'cn', 'cf', 'cun', 'cuf', 'tcg', 'main', 'fin', 'img'];
+export const FIN = { n: 'Normal', f: 'Foil', e: 'Etched' };
+export const meta = { at: '', ck: null, sets: new Map() };
+export const owned = new Map(); // "cardId|finish" -> {id, fin, set, num, name, qty, added}
+const setCache = new Map();
+let names, namesLoading, db;
+
+const json = async url => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: ${r.status}`);
+  return r.json();
+};
+
+export async function loadMeta() {
+  const d = await json('data/sets.json');
+  meta.at = d.at; meta.ck = d.ck;
+  for (const [code, name, date, type, main, all, icon] of d.sets) meta.sets.set(code, { code, name, date, type, main, all, icon });
+}
+export function loadSet(code) {
+  if (!setCache.has(code)) {
+    const p = json(`data/sets/s_${code}.json`).then(rows => rows.map(r => {
+      const c = { set: code }; COLS.forEach((k, i) => c[k] = r[i]); return c;
+    }));
+    p.catch(() => setCache.delete(code));
+    setCache.set(code, p);
+  }
+  return setCache.get(code);
+}
+export const img = (c, size = 'normal') => !c.img ? '' : c.img === 1
+  ? `https://cards.scryfall.io/${size}/front/${c.id[0]}/${c.id[1]}/${c.id}.jpg` : c.img.replace('/small/', `/${size}/`);
+export const fins = c => ['n', 'f', 'e'].filter((_, i) => c.fin & (1 << i));
+export const price = (c, shop, fin = 'n') => shop === 'tcg' ? c[{ n: 'tn', f: 'tf', e: 'te' }[fin]] : c[fin === 'n' ? 'cn' : 'cf'];
+export const cheapest = (c, shop) => price(c, shop, 'n') ?? price(c, shop, 'f') ?? (shop === 'tcg' ? c.te : null);
+export const link = (c, shop, fin = 'n') => shop === 'tcg'
+  ? (c.tcg ? `https://www.tcgplayer.com/product/${c.tcg}` : `https://www.tcgplayer.com/search/magic/product?q=${encodeURIComponent(c.name)}`)
+  : ((fin === 'n' ? c.cun : c.cuf) || c.cun || c.cuf || `https://www.cardkingdom.com/catalog/search?search=header&filter%5Bname%5D=${encodeURIComponent(c.name)}`);
+
+// ---- names -------------------------------------------------------------
+export const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, '').replace(/\s+/g, ' ').trim();
+const grams = s => { const t = `  ${s} `, out = new Set(); for (let i = 0; i < t.length - 2; i++) out.add(t.slice(i, i + 3)); return out; };
+export function loadNames() {
+  return namesLoading ??= json('data/names.json').then(rows => {
+    const list = [], gram = new Map();
+    for (const [name, prints] of rows) {
+      // Two-faced cards are found by either face
+      const parts = name.includes(' // ') ? [name, ...name.split(' // ')] : [name];
+      for (const p of new Set(parts.map(norm))) {
+        const g = grams(p), i = list.push({ name, prints, key: p, size: g.size }) - 1;
+        for (const x of g) (gram.get(x) ?? gram.set(x, []).get(x)).push(i);
+      }
+    }
+    return names = { list, gram };
+  }).catch(e => { namesLoading = null; throw e; });
+}
+export function matchName(text, limit = 1) {
+  const g = grams(norm(text)), hits = new Map();
+  for (const x of g) for (const i of names.gram.get(x) ?? []) hits.set(i, (hits.get(i) ?? 0) + 1);
+  const best = [...hits].map(([i, n]) => ({ ...names.list[i], score: 2 * n / (g.size + names.list[i].size) })).sort((a, b) => b.score - a.score);
+  const seen = new Set();
+  return best.filter(b => !seen.has(b.name) && seen.add(b.name)).slice(0, limit);
+}
+export function searchNames(q, limit = 12) {
+  const k = norm(q), out = new Map();
+  for (const n of names.list) if (n.key.startsWith(k)) out.set(n.name, n);
+  if (out.size < limit) for (const n of names.list) if (n.key.includes(' ' + k)) out.set(n.name, n);
+  if (out.size < limit) for (const n of matchName(q, 6)) if (n.score > .4) out.set(n.name, n);
+  return [...out.values()].slice(0, limit);
+}
+export const printsOf = entry => entry.prints.split(' ').map(p => { const i = p.indexOf(':'); return { set: p.slice(0, i), num: p.slice(i + 1) }; });
+export async function cardsOf(prints) {
+  const bySet = Map.groupBy ? Map.groupBy(prints, p => p.set) : prints.reduce((m, p) => m.set(p.set, [...(m.get(p.set) ?? []), p]), new Map());
+  const lists = await Promise.all([...bySet].map(async ([code, ps]) => {
+    const nums = new Set(ps.map(p => p.num));
+    return (await loadSet(code).catch(() => [])).filter(c => nums.has(c.num));
+  }));
+  return lists.flat();
+}
+
+// ---- collection --------------------------------------------------------
+const done = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+export async function openCollection() {
+  const r = indexedDB.open('binder', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('cards');
+  db = await done(r);
+  const store = db.transaction('cards').objectStore('cards');
+  const [keys, vals] = await Promise.all([done(store.getAllKeys()), done(store.getAll())]);
+  keys.forEach((k, i) => owned.set(k, vals[i]));
+  navigator.storage?.persist?.().catch(() => {});
+}
+// One transaction per change; rejects if the phone could not save it.
+function save(entries) {
+  return new Promise((ok, no) => {
+    const t = db.transaction('cards', 'readwrite'), s = t.objectStore('cards');
+    for (const [k, v] of entries) v ? s.put(v, k) : s.delete(k);
+    t.oncomplete = ok; t.onerror = t.onabort = () => no(t.error);
+  });
+}
+export const qty = (id, fin) => fin ? owned.get(`${id}|${fin}`)?.qty ?? 0 : ['n', 'f', 'e'].reduce((s, f) => s + qty(id, f), 0);
+let queue = Promise.resolve();
+// One at a time, so quick taps never overwrite each other
+export const change = list => { const p = queue.then(() => apply(list)); queue = p.catch(() => {}); return p; };
+async function apply(list) { // [{card, fin, by}]
+  const out = new Map();
+  for (const { card, fin, by } of list) {
+    const k = `${card.id}|${fin}`, old = out.has(k) ? out.get(k) : owned.get(k), n = Math.max(0, (old?.qty ?? 0) + by);
+    out.set(k, n ? { id: card.id, fin, set: card.set, num: card.num, name: card.name, added: Date.now(), ...old, qty: n } : null);
+  }
+  await save(out);
+  for (const [k, v] of out) v ? owned.set(k, v) : owned.delete(k);
+}
+export const exportRows = () => [['Name', 'Set code', 'Collector number', 'Foil', 'Quantity', 'Scryfall ID'],
+  ...[...owned.values()].map(o => [o.name, o.set.toUpperCase(), o.num, { n: 'normal', f: 'foil', e: 'etched' }[o.fin], o.qty, o.id])];
+export const toCSV = rows => rows.map(r => r.map(v => /[",\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\n');
+export function parseCSV(text) {
+  const rows = [[]]; let cell = '', q = false;
+  text = text.replace(/^\ufeff/, '');
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch !== '"') cell += ch; else if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+    else if (ch === '"') q = true;
+    else if (ch === ',') { rows.at(-1).push(cell); cell = ''; }
+    else if (ch === '\n') { rows.at(-1).push(cell); cell = ''; rows.push([]); }
+    else if (ch !== '\r') cell += ch;
+  }
+  rows.at(-1).push(cell);
+  return rows.filter(r => r.length > 1);
+}
+// Reads this app's own backup or a ManaBox export: both carry set code and Scryfall ID.
+export async function readImport(text) {
+  const [head, ...rows] = parseCSV(text), col = n => head?.findIndex(h => h.trim().toLowerCase() === n) ?? -1;
+  const [iSet, iNum, iFoil, iQty, iId] = ['set code', 'collector number', 'foil', 'quantity', 'scryfall id'].map(col);
+  if (iSet < 0 || iQty < 0 || (iId < 0 && iNum < 0)) throw new Error('This file needs Set code, Quantity, and Collector number or Scryfall ID columns.');
+  const list = []; let skipped = 0;
+  await Promise.all([...new Set(rows.map(r => r[iSet].toLowerCase()))].filter(s => meta.sets.has(s)).map(s => loadSet(s)));
+  for (const r of rows) {
+    const code = r[iSet].toLowerCase(), cards = meta.sets.has(code) ? await loadSet(code) : [];
+    const card = cards.find(c => c.id === r[iId]) ?? cards.find(c => c.num === r[iNum]);
+    const by = parseInt(r[iQty], 10), foil = (r[iFoil] ?? '').toLowerCase();
+    if (card && by > 0) list.push({ card, by, fin: foil === 'foil' || foil === 'true' ? 'f' : foil === 'etched' ? 'e' : 'n' });
+    else skipped++;
+  }
+  return { list, skipped };
+}

@@ -1,1 +1,14 @@
-# my-binder
+# My Binder
+
+A personal Magic card scanner and collection tracker. `site/` is the app. `tools/build.py` makes its card and price files; `.github/workflows/update.yml` runs that every day and publishes everything to GitHub Pages.
+
+## Set up
+
+1. Put these files in a public GitHub repository, on the `main` branch.
+2. In the repository, open Settings, then Pages, and set Source to **GitHub Actions**.
+3. Open Actions, choose "Update cards and prices", and run it.
+4. Open the page address in Chrome on your phone, go to More and tap "Install on this phone" (or use the Chrome menu, Add to Home screen).
+
+GitHub pauses the daily job after about 60 days without changes to a public repository. If the app says prices are old, open Actions and turn it back on.
+
+The collection is stored on the phone, never in the repository. Use More > Save a backup.
