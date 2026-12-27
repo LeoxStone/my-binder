@@ -174,7 +174,8 @@ def main():
             sys.exit("No Card Kingdom prices today; keeping the site that is already up.")
     sets = json.loads(fetch("https://api.scryfall.com/sets"))["data"]
     bulk = json.loads(fetch("https://api.scryfall.com/bulk-data"))["data"]
-    raw = fetch(next(b for b in bulk if b["type"] == "default_cards")["download_uri"])
+    entry = next(b for b in bulk if b["type"] == "default_cards")
+    raw = fetch(entry.get("jsonl_download_uri") or entry["download_uri"])
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     n_sets, n_cards = build(iter_cards(raw), sets, ck, source, out, now)
     print(f"{n_sets} sets, {n_cards} cards, {len(ck)} Card Kingdom prices from {source}")
