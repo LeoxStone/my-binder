@@ -1,5 +1,6 @@
-import * as D from './data.js?v=3';
-import { identify, prepare, Watcher, RATIO } from './scan.js?v=3';
+import * as D from './data.js?v=4';
+import { load, plan, canon, BRACKETS } from './upgrade.js?v=4';
+import { identify, prepare, Watcher, RATIO } from './scan.js?v=4';
 
 const $ = id => document.getElementById(id), view = $('view'), sheet = $('sheet');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -161,6 +162,7 @@ async function showDeck(uid) {
   if (me !== turn) return;
   view.innerHTML = `<div class="head"><p class="dim"><a href="#decks">Precon decks</a></p><h1>${esc(d.name)}</h1><p>${esc(setOf(d.set).name)}, ${D.deckSize(d)} cards</p>
     <div class="worth"><div><span class="dim">TCGplayer</span><b>${usd(w.tcg)}</b></div><div><span class="dim">Card Kingdom</span><b>${D.meta.ck ? usd(w.ck) : '–'}</b></div></div></div>
+    <div class="pad stack"><a class="btn go" href="#up-${esc(uid)}">Upgrade this deck</a></div>
     <div class="grid">${rows.map((r, i) => `<button class="pocket" data-i="${i}"><span class="slot">${pic(r.card, 'normal', r.card.name)}${r.qty > 1 ? `<em>${r.qty}</em>` : ''}</span><span class="cap">${r.fin === 'n' ? '' : `${D.FIN[r.fin]}<br>`}TCG ${usd(D.price(r.card, 'tcg', r.fin))}<br>CK ${usd(D.price(r.card, 'ck', r.fin))}</span></button>`).join('')}</div>
     <div class="pad stack"><button id="drop">Remove this deck</button></div>`;
   view.onclick = e => { const p = e.target.closest('.pocket'); if (p) openCard(rows[p.dataset.i].card); };
@@ -172,6 +174,66 @@ async function showDeck(uid) {
       else if (e.target === sheet || e.target.closest('[data-x]')) sheet.close();
     };
     sheet.showModal();
+  };
+}
+// ---- deck upgrades -----------------------------------------------------
+let brain;
+async function showUpgrade(uid) {
+  const me = ++turn, d0 = D.decks.get(uid);
+  if (!d0) return void (location.hash = '#decks');
+  view.innerHTML = '<p class="pad">Studying your deck…</p>';
+  brain ??= load(...await D.loadPlanner());
+  if (me !== turn) return;
+  const list = k => { try { return JSON.parse(pref.get(`${k}-${uid}`, '[]')); } catch { return []; } };
+  let bracket = +pref.get('bracket', '3'), budget = pref.get('budget', '100'), r, open = 0, working = false;
+  if (!BRACKETS[bracket]) bracket = 3;
+  const lead = d0.cards.filter(c => d0.leaders.includes(c.id)).map(c => c.name);
+  const draw = async () => {
+    const d = D.decks.get(uid), my = ++open, done = d.swaps ?? [];
+    r = plan(brain, d.cards, lead, { bracket, budget: +budget > 0 ? +budget : null, only: budget === 'own', own: new Set([...D.owned.values()].map(o => canon(o.name))),
+      keep: new Set([...list('keep'), ...done.map(s => canon(s.put.name))]), skip: new Set([...list('skip'), ...done.map(s => canon(s.out.name))]), done: done.length });
+    const rows = await Promise.all(r.swaps.map(async s => {
+      const i = s.print.indexOf(':'), row = d.cards.find(c => canon(c.name) === s.out);
+      const [[a], [b]] = await Promise.all([D.cardsOf([{ set: row.set, num: row.num }]), D.cardsOf([{ set: s.print.slice(0, i), num: s.print.slice(i + 1) }])]);
+      return { ...s, row, a, b };
+    }));
+    if (me !== turn || my !== open) return;
+    r.rows = rows.filter(s => s.a && s.b);
+    const has = [r.now.gc.length && `${r.now.gc.length} Game Changer${r.now.gc.length > 1 ? 's' : ''} (${r.now.gc.join(', ')})`, r.now.combos.length && `a two-card combo (${r.now.combos[0].join(' + ')})`, r.now.land.length && `mass land denial (${r.now.land.join(', ')})`].filter(Boolean);
+    const cost = s => s.own ? '<b>You own this</b>' : `TCG ${usd(s.tcg)}<br>CK ${usd(s.ck)}`, buy = r.rows.filter(s => !s.own), B = BRACKETS[bracket];
+    view.innerHTML = `<div class="head"><p class="dim"><a href="#deck-${esc(uid)}">${esc(d.name)}</a></p><h1>Upgrade</h1>
+      <p>Now: by its cards, this is Bracket ${r.now.bracket}, ${BRACKETS[r.now.bracket].name}${has.length ? `, because of ${esc(has.join(' and '))}` : ''}.${r.themes.length ? ` Main themes: ${esc(r.themes.slice(0, 3).join(', '))}.` : ''}</p></div>
+      <div class="pad stack"><h2>Which bracket?</h2><div class="brackets">${Object.entries(BRACKETS).map(([n, b]) => `<button data-b="${n}" aria-pressed="${+n === bracket}"><b>${n}</b>${b.name}</button>`).join('')}</div><p>${B.about}</p>
+      <label>Budget <select id="budget">${[['25', '$25'], ['50', '$50'], ['100', '$100'], ['250', '$250'], ['0', 'No limit'], ['own', 'Only cards I own']].map(([v, t]) => `<option value="${v}"${v === budget ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+      ${r.rows.length ? `<p><b>${r.rows.length} swap${r.rows.length > 1 ? 's' : ''}</b>${buy.length ? `, ${buy.length} to buy: TCGplayer ${usd(buy.reduce((n, s) => n + (s.tcg ?? 0), 0))}, Card Kingdom ${usd(buy.reduce((n, s) => n + (s.ck ?? 0), 0))}` : ', nothing to buy'}</p>${buy.length ? '<button data-shop>Copy shopping list</button>' : ''}`
+        : `<p><b>${done.length >= B.swaps ? `You’ve made all ${done.length} swaps planned for this bracket.` : budget === 'own' ? 'None of your single cards would improve this deck.' : 'No more swaps worth making with this budget.'}</b></p>`}
+      ${list('keep').length + list('skip').length ? '<button data-reset>Bring back cards I passed on</button>' : ''}</div>
+      <ul class="swaps">${r.rows.map((s, i) => `<li><div><span class="tag">Remove</span>${pic(s.a, 'normal', s.out)}<b>${esc(s.out)}</b><span class="dim">${esc(s.outWhy)}</span></div>
+        <div><span class="tag add">Add</span>${pic(s.b, 'normal', s.add)}<b>${esc(s.add)}</b><span class="dim">${esc(s.addWhy)}</span><span class="cap">${cost(s)}</span></div>
+        <div class="acts"><button class="go" data-done="${i}">I swapped it</button><button data-keep="${i}">Keep old card</button><button data-skip="${i}">Another pick</button></div></li>`).join('')}</ul>
+      ${done.length ? `<div class="pad"><h2>Swaps you’ve made</h2></div><ul class="rows">${done.map((s, i) => `<li><button data-undo="${i}"><span></span><span><b>${esc(s.put.name)}</b><span class="dim">replaced ${esc(s.out.name)}</span></span><span class="num">Undo</span></button></li>`).join('')}</ul>` : ''}
+      <p class="pad dim">Suggestions weigh how often Commander players use a card, how well it fits this deck, and price. They’re a starting point, so trust your own taste. Limits follow the December 14, 2026 brackets. Card tags come from Scryfall’s community and combos from Commander Spellbook.</p>`;
+    $('budget').onchange = e => { pref.set('budget', budget = e.target.value); draw(); };
+  };
+  await draw();
+  view.onclick = async e => {
+    const t = e.target.closest('button, img'); if (!t || working) return;
+    const v = t.dataset, add = (k, n) => pref.set(`${k}-${uid}`, JSON.stringify([...list(k), n]));
+    if (t.tagName === 'IMG') { const s = r.rows[[...view.querySelectorAll('.swaps li')].indexOf(t.closest('li'))]; return void (s && openCard(t.alt === s.out ? s.a : s.b)); }
+    if (v.b) pref.set('bracket', bracket = +v.b);
+    else if (v.keep) add('keep', r.rows[v.keep].out);
+    else if (v.skip) add('skip', r.rows[v.skip].add);
+    else if ('reset' in v) { pref.set(`keep-${uid}`, '[]'); pref.set(`skip-${uid}`, '[]'); }
+    else if ('shop' in v) return copy(r.rows.filter(s => !s.own).map(s => `1 ${s.add}`).join('\n'), 'Shopping list copied');
+    else if (v.done || v.undo) {
+      working = true;
+      try {
+        if (v.done) { const s = r.rows[v.done]; await D.swap(uid, s.row, s.b); toast(`${s.add} is in. ${s.out} moved to your single cards.`); }
+        else await D.unswap(uid, +v.undo);
+      } catch { toast('Not saved. Try again.'); }
+      working = false;
+    } else return;
+    await draw();
   };
 }
 // Shows a precon and adds all of it with one tap
@@ -387,10 +449,10 @@ function route() {
   if (sheet.open) sheet.close();
   if (!scan && stream) stop();
   $('scan').hidden = !scan; view.hidden = scan; view.onclick = null; scrollTo(0, 0);
-  for (const a of document.querySelectorAll('nav a')) a.hash === '#' + (/^(set-|deck)/.test(h) ? 'sets' : h) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  for (const a of document.querySelectorAll('nav a')) a.hash === '#' + (/^(set-|deck|up-)/.test(h) ? 'sets' : h) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   const fail = e => { console.error(e); view.innerHTML = '<p class="pad">That didn’t load. Check your connection and try again.</p>'; };
   if (scan) { prepare().catch(() => {}); return; } // load the reader before the camera starts
-  Promise.resolve(h.startsWith('set-') ? showSet(h.slice(4)) : h === 'decks' ? showDecks() : h.startsWith('deck-') ? showDeck(h.slice(5)) : h === 'find' ? showFind() : h === 'more' ? showMore() : showSets()).catch(fail);
+  Promise.resolve(h.startsWith('set-') ? showSet(h.slice(4)) : h === 'decks' ? showDecks() : h.startsWith('deck-') ? showDeck(h.slice(5)) : h.startsWith('up-') ? showUpgrade(h.slice(3)) : h === 'find' ? showFind() : h === 'more' ? showMore() : showSets()).catch(fail);
 }
 try {
   await Promise.all([D.loadMeta(), D.openCollection()]);

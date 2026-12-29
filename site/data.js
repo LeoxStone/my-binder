@@ -110,6 +110,28 @@ async function saveDecks(entries) {
   await save(entries, deckDb, 'decks');
   for (const [k, v] of entries) v ? decks.set(k, v) : decks.delete(k);
 }
+// ---- upgrades: a swap takes one card out of a deck and puts another in ---
+let planner;
+export const loadPlanner = () => planner ??= Promise.all([json('data/advice.json'), json('data/combos.json')]).catch(e => { planner = null; throw e; });
+const same = (a, b) => a.id === b.id && a.fin === b.fin;
+const shift = (cards, row, by) => { // adds or takes copies of one row
+  const at = cards.find(c => same(c, row)), n = (at?.qty ?? 0) + by;
+  return n > 0 ? at ? cards.map(c => c === at ? { ...c, qty: n } : c) : [...cards, { ...row, qty: n }] : cards.filter(c => c !== at);
+};
+const asCard = r => ({ id: r.id, set: r.set, num: r.num, name: r.name });
+/** The card taken out joins your single cards; the one put in comes from them if you have it. */
+export async function swap(uid, outRow, card) {
+  const d = decks.get(uid), mine = [...owned.values()].find(o => o.name === card.name);
+  const put = mine ? { id: mine.id, fin: mine.fin, set: mine.set, num: mine.num, name: mine.name } : { id: card.id, fin: fins(card)[0] ?? 'n', set: card.set, num: card.num, name: card.name };
+  const out = { id: outRow.id, fin: outRow.fin, set: outRow.set, num: outRow.num, name: outRow.name };
+  await saveDecks([[uid, { ...d, cards: shift(shift(d.cards, out, -1), put, 1), swaps: [...(d.swaps ?? []), { out, put, mine: !!mine }] }]]);
+  await change([{ card: asCard(out), fin: out.fin, by: 1 }, ...(mine ? [{ card: asCard(put), fin: put.fin, by: -1 }] : [])]);
+}
+export async function unswap(uid, i) {
+  const d = decks.get(uid), s = d.swaps[i];
+  await saveDecks([[uid, { ...d, cards: shift(shift(d.cards, s.put, -1), s.out, 1), swaps: d.swaps.filter((_, j) => j !== i) }]]);
+  await change([{ card: asCard(s.out), fin: s.out.fin, by: -1 }, ...(s.mine ? [{ card: asCard(s.put), fin: s.put.fin, by: 1 }] : [])]);
+}
 export const inDecks = id => [...decks.values()].map(d => ({ deck: d, qty: d.cards.reduce((n, r) => n + (r.id === id ? r.qty : 0), 0) })).filter(x => x.qty);
 export const total = id => qty(id) + inDecks(id).reduce((n, x) => n + x.qty, 0); // single cards plus those in decks
 export const everything = () => [...owned.values(), ...[...decks.values()].flatMap(d => d.cards)];

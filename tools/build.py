@@ -8,6 +8,8 @@ import csv, gzip, io, json, os, re, sys, tarfile, time, urllib.request
 from collections import defaultdict
 from pathlib import Path
 
+import advice
+
 UA = {"User-Agent": "MyBinder/1.0 (personal collection app)", "Accept": "application/json;q=0.9,*/*;q=0.8"}
 SKIP_TYPES = {"token", "memorabilia", "minigame"}
 SKIP_LAYOUTS = {"art_series", "token", "double_faced_token", "emblem"}
@@ -209,11 +211,72 @@ def write_decks(out, known, live):
         print(f"  {d[3]} {d[1]}: {', '.join(d[4])}")
 
 
+def note(facts, c, tcg, ck):
+    """Remembers what a card is and its cheapest printing at each shop."""
+    if c.get("layout") == "reversible_card":
+        return  # the same card printed on both sides; its normal printings cover it
+    f = facts.get(c["name"])
+    if not f:
+        faces = c.get("card_faces") or [{}]
+        text = c.get("oracle_text") or faces[0].get("oracle_text") or ""
+        f = facts[c["name"]] = {
+            "name": c["name"], "oracle": c.get("oracle_id") or faces[0].get("oracle_id"), "ci": "".join(c.get("color_identity") or []),
+            "type": c.get("type_line") or faces[0].get("type_line") or "", "cmc": int(c.get("cmc") or 0), "rank": c.get("edhrec_rank"),
+            "gc": bool(c.get("game_changer")), "legal": (c.get("legalities") or {}).get("commander") == "legal",
+            "mana": "".join(m for m in c.get("produced_mana") or [] if m in "WUBRG"),
+            "tapped": bool(re.search(r"enters (the battlefield )?tapped(?! unless)", text)) and not re.search(r"if you don.t|you may pay", text, re.I), "print": None, "tcg": None, "ck": None}
+    if f["print"] is None or (tcg and (f["tcg"] is None or tcg < f["tcg"])):
+        f["print"], f["tcg"] = f'{c["set"]}:{c["collector_number"]}', tcg or f["tcg"]
+    if ck and (f["ck"] is None or ck < f["ck"]):
+        f["ck"] = ck
+
+
+def write_advice(out, facts, bulk, live):
+    """The upgrade planner's data. If a source fails, yesterday's file stays."""
+    def old(name):
+        return json.loads(fetch(f"{live.rstrip('/')}/data/{name}", 1))
+    out = Path(out)
+    try:
+        decks = json.loads((out / "decks.json").read_text("utf-8"))
+        at = {}
+        for p in (out / "sets").glob("s_*.json"):
+            for r in json.loads(p.read_text("utf-8")):
+                at[f"{p.stem[2:]}:{r[1]}"] = r[2]
+        keep = {at.get(x.rsplit(":", 2)[0]) for d in decks for x in d[6].split()}
+        entry = next(b for b in bulk if b["type"] == "oracle_tags")
+        data = advice.advice(facts, list(iter_cards(fetch(entry.get("jsonl_download_uri") or entry["download_uri"]))), keep)
+        write(out / "advice.json", data)
+        print(f"{len(data['cards'])} cards for the planner, {sum(1 for c in data['cards'] if c[5])} Game Changers, {sum(1 for c in data['cards'] if c[5] == 2)} fast mana")
+    except Exception as e:
+        print(f"Planner data unavailable: {e!r}", file=sys.stderr)
+        try:
+            data = old("advice.json"); write(out / "advice.json", data)
+        except Exception:
+            return
+    # The combo list is large and changes slowly: fetch it weekly
+    combos = None
+    try:
+        combos = old("combos.json")
+    except Exception:
+        pass
+    if not combos or time.time() - combos["at"] > 6.5 * 86400:
+        try:
+            found = advice.pairs(fetch("https://json.commanderspellbook.com/variants.json.gz"), {c[0] for c in data["cards"]})
+            if len(found) < 100:
+                raise ValueError(f"only {len(found)} combos")
+            combos = {"at": int(time.time()), "pairs": found}
+        except Exception as e:
+            print(f"Combos unavailable: {e!r}", file=sys.stderr)
+    write(out / "combos.json", combos or {"at": 0, "pairs": []})
+    print(f"{len((combos or {}).get('pairs', []))} two-card combos")
+
+
 def build(cards, sets, ck, source, out, now):
     out = Path(out)
     (out / "sets").mkdir(parents=True, exist_ok=True)
     info = {s["code"]: s for s in sets if not s.get("digital") and s.get("set_type") not in SKIP_TYPES}
     by_set, index, known = defaultdict(list), defaultdict(list), {}
+    facts = {}
     for c in cards:
         s = info.get(c["set"])
         if not s or c.get("digital") or c.get("oversized") or c.get("layout") in SKIP_LAYOUTS:
@@ -228,6 +291,7 @@ def build(cards, sets, ck, source, out, now):
             num(p.get("usd")), num(p.get("usd_foil")), num(p.get("usd_etched")),
             kn[0], kf[0], kn[1], kf[1], c.get("tcgplayer_id") or c.get("tcgplayer_etched_id") or 0,
             int(is_fancy(c)), bits, image(c)])
+        note(facts, c, num(p.get("usd")) or num(p.get("usd_foil")), kn[0] or kf[0])
         known[c["id"]] = (c["set"], c["collector_number"], c["name"])
         index[c["name"]].append(f'{c["set"]}:{c["collector_number"]}')
     order = lambda r: (int(re.sub(r"[^0-9]", "", r[1]) or 0), r[1])
@@ -245,7 +309,7 @@ def build(cards, sets, ck, source, out, now):
     listing.sort(key=lambda s: s[2], reverse=True)
     write(out / "names.json", [[n, " ".join(v)] for n, v in sorted(index.items())])
     write(out / "sets.json", {"at": now, "ck": source, "sets": listing})
-    return len(listing), known
+    return len(listing), known, facts
 
 
 def write(path, obj):
@@ -268,9 +332,10 @@ def main():
     entry = next(b for b in bulk if b["type"] == "default_cards")
     raw = fetch(entry.get("jsonl_download_uri") or entry["download_uri"])
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    n_sets, known = build(iter_cards(raw), sets, ck, source, out, now)
+    n_sets, known, facts = build(iter_cards(raw), sets, ck, source, out, now)
     n_cards = len(known)
     write_decks(out, known, live or "")
+    write_advice(out, facts, bulk, live or "")
     listing = json.loads((Path(out) / "sets.json").read_text("utf-8"))["sets"]
     for s in [s for s in listing if s[3] in ("core", "expansion", "masters")][:40]:
         print(f"  {s[0]} {s[1]}: main {s[4]} of {s[5]}")

@@ -82,3 +82,14 @@ dialog::backdrop{background:#1d1522cc}
 .rows .deck{grid-template-columns:52px 1fr auto}.rows .deck img,.rows .deck>span:first-child{width:52px;border-radius:4px;aspect-ratio:63/88}
 .lead{display:flex;gap:10px}.lead img{width:112px;border-radius:7px}
 .pocket,.picks button{align-self:start}a.btn{text-decoration:none}
+
+/* deck upgrades */
+.brackets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.brackets button{flex-direction:column;padding:8px 2px;font-size:13px;font-weight:500;line-height:1.2;justify-content:start}.brackets b{font-size:24px;line-height:1.1}
+.brackets button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+label select{width:100%;margin-top:4px}
+.swaps{list-style:none;margin:0;padding:0 16px;background:var(--page)}
+.swaps li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px 14px;padding:16px 0;border-bottom:1px solid var(--line)}
+.swaps li>div:not(.acts){display:grid;gap:4px;align-content:start;line-height:1.25}
+.swaps img{width:100%;max-width:170px;aspect-ratio:63/88;border-radius:7px}
+.tag{font-weight:700;color:var(--dim)}.tag.add{color:light-dark(#b8330f,#ff8a66)}.swaps .cap{font-size:14px;font-variant-numeric:tabular-nums}
+.swaps .acts{grid-column:1/-1;display:flex;gap:8px}.swaps .acts button{flex:1;padding:0 6px;font-size:14px}

@@ -4,6 +4,8 @@ A personal Magic card scanner and collection tracker. `site/` is the app. `tools
 
 Scan has two modes: Cards adds one card at a time, and Precon deck adds a whole Commander precon from its commander. Decklists come from MTGJSON.
 
+Each deck has an Upgrade page that suggests swaps toward a Commander bracket within a budget (`site/upgrade.js`, data from `tools/advice.py`). Bracket limits and the fast mana list are written in those two files: update them when Wizards changes the brackets.
+
 ## Set up
 
 1. Put these files in a public GitHub repository, on the `main` branch.

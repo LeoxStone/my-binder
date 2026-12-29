@@ -1,5 +1,5 @@
 // Reads a card on the phone: name strip + set line by text recognition, artwork to split look-alike printings.
-import { meta, loadNames, matchName, printsOf, cardsOf, loadSet, img } from './data.js?v=3';
+import { meta, loadNames, matchName, printsOf, cardsOf, loadSet, img } from './data.js?v=4';
 const TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js';
 export const RATIO = 63 / 88;
 let ready;
