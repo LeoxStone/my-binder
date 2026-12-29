@@ -97,3 +97,8 @@ label select{width:100%;margin-top:4px}
 .listhead{display:flex;justify-content:space-between;align-items:center;padding:20px 16px 4px}.listhead button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .tick input{flex:none}
 .plain{margin:0;padding-inline-start:20px;display:grid;gap:4px;max-height:40dvh;overflow:auto}
+
+/* scenes: cards sit edge to edge so the picture joins up */
+.scene{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:3px;padding:14px 16px;background:var(--page)}
+.scene button{display:block;min-height:0;padding:0;border:0;border-radius:4px;overflow:hidden;aspect-ratio:63/88;background:none;font-size:12px;line-height:1.2;text-align:start;overflow-wrap:anywhere}
+.scene img{width:100%;height:100%;display:block}.scene .gap{border:2px dashed var(--dim);padding:5px}

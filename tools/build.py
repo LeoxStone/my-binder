@@ -9,6 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import advice
+import scenes
 
 UA = {"User-Agent": "MyBinder/1.0 (personal collection app)", "Accept": "application/json;q=0.9,*/*;q=0.8"}
 SKIP_TYPES = {"token", "memorabilia", "minigame"}
@@ -144,6 +145,22 @@ def image(card):
     return 1 if url == f"https://cards.scryfall.io/small/front/{i[0]}/{i[1]}/{i}.jpg" else url or 0
 
 
+_archive = []
+
+
+def archive():
+    if not _archive:
+        _archive.append(fetch("https://mtgjson.com/api/v5/AllDeckFiles.tar.gz"))
+    return _archive[0]
+
+
+def all_decks(data):
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        for m in tar:
+            if m.name.endswith(".json"):
+                yield json.load(tar.extractfile(m)).get("data") or {}
+
+
 def precons(archive):
     """Yields (file name, deck) for each printed Commander precon in MTGJSON's deck archive."""
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
@@ -192,7 +209,7 @@ def build_decks(decks, known):
 def write_decks(out, known, live):
     """A bad day at the source keeps yesterday's decks instead of losing them."""
     try:
-        decks = build_decks(precons(fetch("https://mtgjson.com/api/v5/AllDeckFiles.tar.gz")), known)
+        decks = build_decks(precons(archive()), known)
         if len(decks) < 50:
             raise ValueError(f"only {len(decks)} decks")
     except Exception as e:
@@ -229,6 +246,25 @@ def note(facts, c, tcg, ck):
         f["print"], f["tcg"] = f'{c["set"]}:{c["collector_number"]}', tcg or f["tcg"]
     if ck and (f["ck"] is None or ck < f["ck"]):
         f["ck"] = ck
+
+
+def write_scenes(out, known, art, bulk, live):
+    try:
+        entry = next(b for b in bulk if b["type"] == "art_tags")
+        tags = iter_cards(fetch(entry.get("jsonl_download_uri") or entry["download_uri"]))
+        found = scenes.scenes(json.loads(fetch("https://mtgjson.com/api/v5/SetList.json"))["data"], all_decks(archive()), list(tags), known, art)
+        if len(found) < 30:
+            raise ValueError(f"only {len(found)} scenes")
+    except Exception as e:
+        print(f"Scenes unavailable: {e!r}", file=sys.stderr)
+        try:
+            found = json.loads(fetch(live.rstrip("/") + "/data/scenes.json", 1))
+        except Exception:
+            found = []
+    write(Path(out) / "scenes.json", found)
+    print(f"{len(found)} scenes, {sum(s[4] for s in found)} of them boxes, {sum(len(s[6]) for s in found)} cards")
+    for s in found:
+        print(f"  scene {s[2]} {'box' if s[4] else 'booster'} {s[1]}: {len(s[6])}")
 
 
 def write_advice(out, facts, bulk, live):
@@ -276,7 +312,7 @@ def build(cards, sets, ck, source, out, now):
     (out / "sets").mkdir(parents=True, exist_ok=True)
     info = {s["code"]: s for s in sets if not s.get("digital") and s.get("set_type") not in SKIP_TYPES}
     by_set, index, known = defaultdict(list), defaultdict(list), {}
-    facts = {}
+    facts, art = {}, defaultdict(set)
     for c in cards:
         s = info.get(c["set"])
         if not s or c.get("digital") or c.get("oversized") or c.get("layout") in SKIP_LAYOUTS:
@@ -292,6 +328,9 @@ def build(cards, sets, ck, source, out, now):
             kn[0], kf[0], kn[1], kf[1], c.get("tcgplayer_id") or c.get("tcgplayer_etched_id") or 0,
             int(is_fancy(c)), bits, image(c)])
         note(facts, c, num(p.get("usd")) or num(p.get("usd_foil")), kn[0] or kf[0])
+        for f in [c, *(c.get("card_faces") or [])]:
+            if f.get("illustration_id"):
+                art[f["illustration_id"]].add(c["id"])
         known[c["id"]] = (c["set"], c["collector_number"], c["name"])
         index[c["name"]].append(f'{c["set"]}:{c["collector_number"]}')
     order = lambda r: (int(re.sub(r"[^0-9]", "", r[1]) or 0), r[1])
@@ -309,7 +348,7 @@ def build(cards, sets, ck, source, out, now):
     listing.sort(key=lambda s: s[2], reverse=True)
     write(out / "names.json", [[n, " ".join(v)] for n, v in sorted(index.items())])
     write(out / "sets.json", {"at": now, "ck": source, "sets": listing})
-    return len(listing), known, facts
+    return len(listing), known, facts, art
 
 
 def write(path, obj):
@@ -332,10 +371,11 @@ def main():
     entry = next(b for b in bulk if b["type"] == "default_cards")
     raw = fetch(entry.get("jsonl_download_uri") or entry["download_uri"])
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    n_sets, known, facts = build(iter_cards(raw), sets, ck, source, out, now)
+    n_sets, known, facts, art = build(iter_cards(raw), sets, ck, source, out, now)
     n_cards = len(known)
     write_decks(out, known, live or "")
     write_advice(out, facts, bulk, live or "")
+    write_scenes(out, known, art, bulk, live or "")
     listing = json.loads((Path(out) / "sets.json").read_text("utf-8"))["sets"]
     for s in [s for s in listing if s[3] in ("core", "expansion", "masters")][:40]:
         print(f"  {s[0]} {s[1]}: main {s[4]} of {s[5]}")

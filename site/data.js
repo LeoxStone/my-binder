@@ -194,6 +194,34 @@ export async function unswap(uid, i) {
   await saveDecks([[uid, { ...d, cards: shift(shift(d.cards, s.put, -1), s.out, 1), swaps: d.swaps.filter((_, j) => j !== i) }]]);
   await change([{ card: asCard(s.out), fin: s.out.fin, by: -1 }, ...(s.mine ? [{ card: asCard(s.put), fin: s.put.fin, by: 1 }] : [])]);
 }
+// ---- scenes ------------------------------------------------------------
+// A scene you own is saved like a deck, marked scene, so its cards stay together and out of the sets
+export const myPrecons = () => [...decks.values()].filter(d => !d.scene);
+export const myScenes = () => [...decks.values()].filter(d => d.scene);
+let sceneList;
+export const loadScenes = () => sceneList ??= json('data/scenes.json').then(rows => rows.map(([key, name, set, date, box, cols, slots]) =>
+  ({ key, name, set, date: date || meta.sets.get(set)?.date || '', box: !!box, cols, slots: slots.map(s => s.split('|').map(p => { const i = p.indexOf(':'); return { set: p.slice(0, i), num: p.slice(i + 1) }; })) })))
+  .catch(e => { sceneList = null; throw e; });
+/** Each slot of a scene with its card, the copy held (from the owned scene or the single cards), and how many */
+export async function sceneCards(s) {
+  const all = new Map((await cardsOf(s.slots.flat())).map(c => [`${c.set}:${c.num}`, c])), mine = myScenes().filter(d => d.key === s.key);
+  return s.slots.map(alts => {
+    const cards = alts.map(a => all.get(`${a.set}:${a.num}`)).filter(Boolean);
+    const inScene = c => mine.reduce((n, d) => n + d.cards.reduce((m, r) => m + (r.id === c.id ? r.qty : 0), 0), 0);
+    const held = cards.find(c => inScene(c) || qty(c.id));
+    return { card: held ?? cards[0], n: cards.reduce((n, c) => n + inScene(c) + qty(c.id), 0) };
+  }).filter(x => x.card);
+}
+/** Saves a whole scene as owned. fin: 'f' or 'n'; move: use matching single cards instead of counting them twice */
+export async function ownScene(s, fin, move) {
+  const rows = (await sceneCards(s)).map(x => x.card);
+  if (rows.length !== s.slots.length) throw new Error('Part of that scene didn’t load. Try again.');
+  const uid = `${s.key}-${Date.now().toString(36)}`;
+  await saveDecks([[uid, { uid, key: s.key, name: s.name, set: s.set, date: s.date, scene: true, added: Date.now(), leaders: [],
+    cards: rows.map(c => ({ id: c.id, fin: fins(c).includes(fin) ? fin : fins(c)[0] ?? 'n', set: c.set, num: c.num, name: c.name, qty: 1 })) }]]);
+  if (move) await absorb(uid);
+  return uid;
+}
 export const inDecks = id => [...decks.values()].map(d => ({ deck: d, qty: d.cards.reduce((n, r) => n + (r.id === id ? r.qty : 0), 0) })).filter(x => x.qty);
 export const total = id => qty(id) + inDecks(id).reduce((n, x) => n + x.qty, 0); // single cards plus those in decks
 export const everything = () => [...owned.values(), ...[...decks.values()].flatMap(d => d.cards)];
@@ -295,7 +323,7 @@ export async function readImport(text) {
     if (!card || !(by > 0)) { skipped += by > 0 ? by : 1; missed.push({ name: r[col('name')] ?? '', token: /^t\w{3}$/i.test(code) && !meta.sets.has(code) }); }
     else if (!uid) list.push({ card, by, fin });
     else {
-      const d = found.get(uid) ?? found.set(uid, { uid, key: uid.replace(/-[^-]*$/, ''), name: (inDeck ? r[iBinder] : r[iDeck]).trim(), manabox: !!inDeck, set: '', date: '', leaders: [], cards: [], added: Date.now() }).get(uid);
+      const d = found.get(uid) ?? found.set(uid, { uid, key: uid.replace(/-[^-]*$/, ''), name: (inDeck ? r[iBinder] : r[iDeck]).trim(), manabox: !!inDeck, ...(uid.startsWith('scene_') ? { scene: true } : {}), set: '', date: '', leaders: [], cards: [], added: Date.now() }).get(uid);
       const twin = d.cards.find(c => c.id === card.id && c.fin === fin);
       if (twin) twin.qty += by; else d.cards.push({ id: card.id, fin, set: card.set, num: card.num, name: card.name, qty: by });
     }
@@ -314,5 +342,5 @@ export async function readImport(text) {
   }
   // A deck that is already here is the same deck, not a second copy
   const fresh = [...found.values()], tokens = missed.filter(m => m.token).length;
-  return { list, skipped, missed, tokens, all: fresh, decks: fresh.filter(d => !decks.has(d.uid) && !(d.manabox && [...decks.values()].some(o => o.key === d.key))) };
+  return { list, skipped, missed, tokens, manabox: iBinder >= 0, all: fresh, decks: fresh.filter(d => !decks.has(d.uid) && !(d.manabox && [...decks.values()].some(o => o.key === d.key))) };
 }

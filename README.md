@@ -6,6 +6,8 @@ Scan has two modes: Cards adds one card at a time, and Precon deck adds a whole 
 
 Each deck has an Upgrade page that suggests swaps toward a Commander bracket within a budget (`site/upgrade.js`, data from `tools/advice.py`). Bracket limits and the fast mana list are written in those two files: update them when Wizards changes the brackets.
 
+Scenes lists Scene Boxes and booster scenes (`tools/scenes.py`). New boxes appear by themselves; a new booster scene needs its tag added to `BOOSTER` there.
+
 ## Set up
 
 1. Put these files in a public GitHub repository, on the `main` branch.

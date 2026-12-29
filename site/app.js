@@ -1,6 +1,6 @@
-import * as D from './data.js?v=6';
-import { load, plan, canon, BRACKETS } from './upgrade.js?v=6';
-import { identify, prepare, Watcher, RATIO } from './scan.js?v=6';
+import * as D from './data.js?v=7';
+import { load, plan, canon, BRACKETS } from './upgrade.js?v=7';
+import { identify, prepare, Watcher, RATIO } from './scan.js?v=7';
 
 const $ = id => document.getElementById(id), view = $('view'), sheet = $('sheet');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -97,18 +97,21 @@ let turn = 0;
 async function showSets(editing = false) {
   const me = ++turn, every = [...tally()].map(([code, t]) => ({ s: setOf(code), ...t })).sort(newest), have = every.filter(h => !D.isPreconSet(h.s.code)), loose = every.filter(h => D.isPreconSet(h.s.code));
   const total = D.everything().reduce((n, o) => n + o.qty, 0);
-  view.innerHTML = `<div class="head"><h1>My Binder</h1><p class="dim">${total.toLocaleString()} card${total === 1 ? '' : 's'} in ${have.length} set${have.length === 1 ? '' : 's'}${D.decks.size ? ` and ${D.decks.size} deck${D.decks.size === 1 ? '' : 's'}` : ''}</p>
+  view.innerHTML = `<div class="head"><h1>My Binder</h1><p class="dim">${total.toLocaleString()} card${total === 1 ? '' : 's'} in ${have.length} set${have.length === 1 ? '' : 's'}${D.myPrecons().length ? ` and ${D.myPrecons().length} deck${D.myPrecons().length === 1 ? '' : 's'}` : ''}</p>
     <div class="worth"><div><span class="dim">TCGplayer</span><b id="w-tcg">…</b></div><div><span class="dim">Card Kingdom</span><b id="w-ck">…</b></div></div></div>
     ${have.length ? '' : '<div class="pad stack"><h2>Start with one card</h2><p>Scan it and its set appears here, with the ones you’re missing.</p><a class="btn go" href="#scan">Scan a card</a></div>'}
-    <ul class="rows"><li><a href="#decks"><span></span><span><b>Precon decks</b><span class="dim">${D.decks.size || loose.length ? [D.decks.size && `${D.decks.size} owned`, loose.length && `${loose.reduce((t, h) => t + h.rows.reduce((n, r) => n + r.qty, 0), 0)} loose cards`].filter(Boolean).join(', ') : 'Scan a commander to add its whole deck'}</span></span><span class="num" id="w-decks"></span></a></li></ul>
+    <ul class="rows"><li><a href="#decks"><span></span><span><b>Precon decks</b><span class="dim">${D.myPrecons().length || loose.length ? [D.myPrecons().length && `${D.myPrecons().length} owned`, loose.length && `${loose.reduce((t, h) => t + h.rows.reduce((n, r) => n + r.qty, 0), 0)} loose cards`].filter(Boolean).join(', ') : 'Scan a commander to add its whole deck'}</span></span><span class="num" id="w-decks"></span></a></li>
+    <li><a href="#scenes"><span></span><span><b>Scenes</b><span class="dim" id="scenesay">Cards that join into one picture</span></span><span class="num" id="w-scenes"></span></a></li></ul>
     ${have.length ? `<div class="listhead"><h2>Sets</h2><button id="edit" aria-pressed="${editing}">${editing ? 'Done' : 'Edit'}</button></div>` : ''}
     <ul class="rows" id="mine"></ul><div class="pad"><input type="search" id="setq" placeholder="Find any set" aria-label="Find any set"></div><ul class="rows" id="others"></ul>`;
   if ($('edit')) $('edit').onclick = () => showSets(!editing);
   view.onclick = e => { const b = e.target.closest('[data-clear]'); if (b) askClear(b.dataset.clear, () => showSets(true)); };
-  const [info, dw] = await Promise.all([setInfo(have), worthAll([...[...D.decks.values()].flatMap(d => d.cards), ...loose.flatMap(h => h.rows)])]);
+  const [info, dw, sw, scenes] = await Promise.all([setInfo(have), worthAll([...D.myPrecons().flatMap(d => d.cards), ...loose.flatMap(h => h.rows)]), worthAll(D.myScenes().flatMap(d => d.cards)), sceneProgress().catch(() => null)]);
   if (me !== turn) return;
-  const sum = info.reduce((t, h) => ({ tcg: t.tcg + h.w.tcg, ck: t.ck + h.w.ck }), dw);
-  if (D.decks.size || loose.length) $('w-decks').textContent = usd(dw.tcg);
+  if (scenes) $('scenesay').textContent = `${scenes.filter(x => x.have === x.of).length} of ${scenes.length} complete`;
+  if (D.myScenes().length) $('w-scenes').textContent = usd(sw.tcg);
+  const sum = info.reduce((t, h) => ({ tcg: t.tcg + h.w.tcg, ck: t.ck + h.w.ck }), { tcg: dw.tcg + sw.tcg, ck: dw.ck + sw.ck });
+  if (D.myPrecons().length || loose.length) $('w-decks').textContent = usd(dw.tcg);
   $('w-tcg').textContent = usd(sum.tcg); $('w-ck').textContent = D.meta.ck ? usd(sum.ck) : '–';
   $('mine').innerHTML = info.map(h => setRow(h.s, h.n, usd(h.w.tcg), editing)).join('');
   const find = () => { const q = $('setq').value.trim().toLowerCase(); $('others').innerHTML = q.length < 2 ? '' : [...D.meta.sets.values()].filter(s => s.name.toLowerCase().includes(q) || s.code === q).slice(0, 40).map(s => setRow(s)).join('') || '<li class="dim">No set with that name</li>'; };
@@ -164,7 +167,7 @@ function openCard(c, changed) {
     sheet.innerHTML = `<div class="card"><div class="top">${pic(c, 'normal', c.name)}<div class="stack" style="align-content:start"><h2>${esc(c.name)}</h2><p class="dim">${esc(setOf(c.set).name)} #${esc(c.num)}</p><button data-x>Close</button></div></div>
     ${D.fins(c).map(f => `<div class="fin"><b>${D.FIN[f]}</b><span class="step"><button data-f="${f}" data-by="-1" aria-label="Remove one ${D.FIN[f]}">−</button><b>${D.qty(c.id, f)}</b><button data-f="${f}" data-by="1" aria-label="Add one ${D.FIN[f]}">+</button></span>
       <span class="shops"><a target="_blank" rel="noopener" href="${esc(D.link(c, 'tcg', f))}">TCGplayer<b>${usd(D.price(c, 'tcg', f))}</b></a><a target="_blank" rel="noopener" href="${esc(D.link(c, 'ck', f))}">Card Kingdom<b>${usd(D.price(c, 'ck', f))}</b></a></span></div>`).join('')}
-    ${D.inDecks(c.id).map(x => `<p>Plus ${x.qty} in your ${esc(x.deck.name)} precon</p>`).join('')}
+    ${D.inDecks(c.id).map(x => `<p>Plus ${x.qty} in your ${esc(x.deck.name)} ${x.deck.scene ? 'scene' : 'deck'}</p>`).join('')}
     <button data-prints>Other printings</button></div>`;
   };
   draw();
@@ -196,7 +199,7 @@ const year = d => d.date ? d.date.slice(0, 4) : '';
 const deckRow = (attr, c, d, val = '') => `<li>${attr.startsWith('href') ? `<a class="deck" ${attr}>` : `<button class="deck" ${attr}>`}${c ? pic(c, 'small') : '<span></span>'}<span><b>${esc(d.name)}</b><span class="dim">${d.set ? esc(setOf(d.set).name) : 'Your own deck'}${year(d) ? `, ${year(d)}` : ''}<br>${D.deckSize(d)} cards</span></span><span class="num">${val}</span>${attr.startsWith('href') ? '</a>' : '</button>'}</li>`;
 const leader = async d => (await D.deckCards({ ...d, ...(d.list ? { list: d.list.slice(0, 1) } : { cards: d.cards.filter(c => c.id === (d.leaders[0] ?? d.cards[0].id)) }) }).catch(() => []))[0]?.card;
 async function showDecks() {
-  const me = ++turn, mine = [...D.decks.values()].sort((a, b) => b.added - a.added);
+  const me = ++turn, mine = D.myPrecons().sort((a, b) => b.added - a.added);
   view.innerHTML = `<div class="head"><p class="dim"><a href="#sets">Binder</a></p><h1>Precon decks</h1><p class="dim">${mine.length} owned</p>
     ${mine.length ? '<div class="worth"><div><span class="dim">TCGplayer</span><b id="w-tcg">…</b></div><div><span class="dim">Card Kingdom</span><b id="w-ck">…</b></div></div>' : ''}</div>
     <div class="pad stack"><button class="go" id="scandeck">Scan a commander</button></div>
@@ -229,7 +232,7 @@ async function showDecks() {
 }
 async function showDeck(uid) {
   const me = ++turn, d = D.decks.get(uid);
-  if (!d) return void (location.hash = '#decks');
+  if (!d || d.scene) return void (location.hash = '#decks');
   view.innerHTML = '<p class="pad">Opening deck…</p>';
   const [rows, w] = await Promise.all([D.deckCards(d), worthAll(d.cards)]), doubles = D.spares(d).reduce((n, r) => n + r.qty, 0), used = (d.used ?? []).reduce((n, r) => n + r.qty, 0);
   if (me !== turn) return;
@@ -250,6 +253,79 @@ async function showDeck(uid) {
     sheet.showModal();
   };
 }
+// ---- scenes ------------------------------------------------------------
+async function sceneProgress() { // how many cards of each scene you hold, without loading the cards
+  const held = new Set([...D.owned.values()].map(o => `${o.set}:${o.num}`)), mine = D.myScenes();
+  return (await D.loadScenes()).map(s => {
+    const own = mine.filter(d => d.key === s.key), at = new Set(own.flatMap(d => d.cards.map(c => `${c.set}:${c.num}`)));
+    return { s, own: own.length, of: s.slots.length, have: s.slots.filter(a => a.some(p => at.has(`${p.set}:${p.num}`) || held.has(`${p.set}:${p.num}`))).length };
+  });
+}
+async function showScenes() {
+  const me = ++turn;
+  view.innerHTML = '<p class="pad">Opening scenes…</p>';
+  const all = await sceneProgress();
+  if (me !== turn) return;
+  if (!all.length) { view.innerHTML = '<div class="pad stack"><h1>Scenes</h1><p>The scene list isn’t available yet. Try again tomorrow.</p></div>'; return; }
+  const art = await Promise.all(all.map(x => D.cardsOf([x.s.slots[0][0]]).then(c => c[0], () => null)));
+  if (me !== turn) return;
+  all.forEach((x, i) => { x.art = art[i]; });
+  let show = pref.get('scenes', 'all');
+  const row = x => `<li><a class="deck" href="#${esc(x.s.key)}">${x.art ? pic(x.art, 'small') : '<span></span>'}<span><b>${esc(x.s.name)}</b><span class="dim">${x.s.box ? 'Scene Box' : 'From boosters'}<br>${x.have === x.of ? 'Complete' : `${x.have} of ${x.of}`}${x.own > 1 ? `, ${x.own} copies` : ''}</span><span class="bar" style="display:block"><i style="width:${100 * x.have / x.of}%"></i></span></span><span class="num">${x.have === x.of ? 'Have it' : x.have ? '' : 'Add'}</span></a></li>`;
+  const draw = () => {
+    const list = all.filter(x => show === 'have' ? x.have : show === 'box' ? x.s.box : show === 'boost' ? !x.s.box : true), by = new Map();
+    for (const x of [...list].sort((a, b) => b.s.date.localeCompare(a.s.date) || a.s.set.localeCompare(b.s.set) || b.s.box - a.s.box)) { const n = setOf(x.s.set).name; (by.get(n) ?? by.set(n, []).get(n)).push(x); }
+    view.innerHTML = `<div class="head"><p class="dim"><a href="#sets">Binder</a></p><h1>Scenes</h1><p>${all.filter(x => x.have === x.of).length} of ${all.length} complete</p></div>
+      <div class="tabs">${[['all', 'All'], ['have', 'Mine'], ['box', 'Scene Boxes'], ['boost', 'From boosters']].map(([k, t]) => `<button data-do="${k}" aria-pressed="${show === k}">${t}</button>`).join('')}</div>
+      ${[...by].map(([n, xs]) => `<div class="listhead"><h2>${esc(n)}</h2></div><ul class="rows">${xs.map(row).join('')}</ul>`).join('') || '<p class="pad">None yet. Pick All, then open the one you have.</p>'}`;
+  };
+  draw();
+  view.onclick = e => { const d = e.target.closest('[data-do]')?.dataset.do; if (d) { pref.set('scenes', show = d); draw(); } };
+}
+async function showScene(key) {
+  const me = ++turn;
+  view.innerHTML = '<p class="pad">Opening scene…</p>';
+  const s = (await D.loadScenes()).find(x => x.key === key);
+  if (!s) return void (location.hash = '#scenes');
+  const rows = await D.sceneCards(s);
+  if (me !== turn) return;
+  const mine = D.myScenes().filter(d => d.key === key), have = rows.filter(x => x.n).length, done = have === rows.length, fin = s.box ? 'f' : 'n';
+  const cost = shop => rows.filter(x => !x.n).reduce((t, x) => t + (D.price(x.card, shop, fin) ?? D.cheapest(x.card, shop) ?? 0), 0);
+  view.innerHTML = `<div class="head"><p class="dim"><a href="#scenes">Scenes</a></p><h1>${esc(s.name)}</h1><p>${esc(setOf(s.set).name)}, ${s.box ? 'Scene Box' : 'from boosters'}. ${done ? 'You have it all.' : `${have} of ${rows.length} cards`}</p>
+    ${done ? '' : `<div class="worth"><div><span class="dim">To finish, TCGplayer</span><b>${usd(cost('tcg'))}</b></div><div><span class="dim">To finish, Card Kingdom</span><b>${D.meta.ck ? usd(cost('ck')) : '–'}</b></div></div>`}</div>
+    <div class="scene" style="--n:${s.cols}">${rows.map((x, i) => `<button data-i="${i}" class="${x.n ? '' : 'gap'}" aria-label="${esc(x.card.name)}${x.n ? '' : ', missing'}">${x.n ? pic(x.card, 'normal', x.card.name) : `<span>${s.cols > 3 ? `#${esc(x.card.num)}` : esc(x.card.name)}</span>`}</button>`).join('')}</div>
+    <div class="pad stack"><button class="go" id="own">${mine.length ? 'Add another copy' : s.box ? 'I have this Scene Box' : 'I have this whole scene'}</button>${mine.length ? '<button id="unown">Remove this scene</button>' : ''}</div>
+    <ul class="rows">${rows.map((x, i) => `<li><button data-i="${i}"><span class="num">${x.n ? '✓' : ''}</span><span><b>${esc(x.card.name)}</b><span class="dim">#${esc(x.card.num)}${x.n > 1 ? `, you have ${x.n}` : x.n ? '' : ', missing'}</span></span><span class="num">${usd(D.price(x.card, 'tcg', fin) ?? D.cheapest(x.card, 'tcg'))}</span></button></li>`).join('')}</ul>`;
+  view.onclick = e => { const b = e.target.closest('[data-i]'); if (b) openCard(rows[b.dataset.i].card, () => showScene(key)); };
+  $('own').onclick = () => {
+    const dup = D.spares({ cards: rows.map(x => ({ id: x.card.id, qty: 1 })) }).length, both = rows.some(x => D.fins(x.card).includes('n')) && rows.some(x => D.fins(x.card).includes('f'));
+    onChange = null;
+    sheet.innerHTML = `<div class="card"><h2>${esc(s.name)}</h2><p>This adds all ${rows.length} cards to your scenes. They stay together, apart from your sets.</p>
+      ${both ? `<label class="tick" style="justify-content:start"><input type="checkbox" id="shiny"${s.box ? ' checked' : ''}><span>Mine are foil${s.box ? ', as they come in the box' : ''}</span></label>` : ''}
+      ${dup ? `<label class="tick" style="justify-content:start;text-align:start"><input type="checkbox" id="usedup" checked><span>${dup} ${dup === 1 ? 'is' : 'are'} already in your single cards. Move ${dup === 1 ? 'it' : 'them'} into the scene so nothing counts twice.</span></label>` : ''}
+      <button class="go" data-yes>Add it</button><button data-x>Cancel</button></div>`;
+    sheet.onclick = async e => {
+      if (e.target === sheet || e.target.closest('[data-x]')) return sheet.close();
+      if (!e.target.closest('[data-yes]')) return;
+      const f = $('shiny') ? $('shiny').checked ? 'f' : 'n' : fin, move = !!$('usedup')?.checked;
+      sheet.onclick = null;
+      try { await D.ownScene(s, f, move); toast(`${s.name} added`); navigator.vibrate?.(40); } catch (err) { toast(err.message || 'Not saved. Try again.'); }
+      sheet.close(); showScene(key);
+    };
+    sheet.showModal();
+  };
+  if ($('unown')) $('unown').onclick = () => {
+    const d = mine.sort((a, b) => b.added - a.added)[0], used = (d.used ?? []).length;
+    onChange = null;
+    sheet.innerHTML = `<div class="card"><h2>Remove ${esc(s.name)}?</h2><p>${mine.length > 1 ? 'One copy leaves' : 'It leaves'} your collection.${used ? ` The ${used} card${used === 1 ? '' : 's'} you had moved in go back to your single cards.` : ''}</p><button class="go" data-yes>Remove</button><button data-x>Keep it</button></div>`;
+    sheet.onclick = async e => {
+      if (e.target.closest('[data-yes]')) { try { await D.dropDeck(d.uid); toast('Scene removed'); } catch { toast('Not removed. Try again.'); } sheet.close(); showScene(key); }
+      else if (e.target === sheet || e.target.closest('[data-x]')) sheet.close();
+    };
+    sheet.showModal();
+  };
+}
+
 // ---- deck upgrades -----------------------------------------------------
 let brain;
 async function showUpgrade(uid) {
@@ -383,7 +459,7 @@ function showMore() {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
       toast('Reading your file…');
-      const { list, skipped, missed, tokens, all, decks } = await D.readImport(await f.text());
+      const { list, skipped, missed, tokens, all, decks, manabox } = await D.readImport(await f.text());
       const say = ds => { const n = list.reduce((t, x) => t + x.by, 0), k = ds.length; return `${n.toLocaleString()} single card${n === 1 ? '' : 's'}${k ? ` and ${k} deck${k === 1 ? '' : 's'}` : ''}`; };
       const other = missed.length - tokens, full = D.owned.size + D.decks.size > 0, had = all.length - decks.length;
       const left = [tokens && 'tokens, which this app doesn’t track', other && `${other} row${other === 1 ? '' : 's'} that didn’t match a card (${missed.filter(m => !m.token).slice(0, 3).map(m => m.name).join(', ')}${other > 3 ? '…' : ''})`].filter(Boolean).join(' and ');
@@ -391,7 +467,7 @@ function showMore() {
       sheet.innerHTML = `<div class="card"><h2>${say(all)}</h2>
         ${all.length ? `<p>Decks: ${esc(all.map(d => `${d.name} (${D.deckSize(d)})`).join(', '))}</p>` : ''}
         ${skipped ? `<p>Left out: ${esc(left)}.</p>` : ''}
-        ${full ? `<button class="go" data-all>Replace my collection with this</button><p class="dim">Best if this file has everything, or you’ve imported it before. Cards you only scanned here are removed.</p>
+        ${full ? `<button class="go" data-all>Replace my collection with this</button><p class="dim">Best if this file has everything, or you’ve imported it before. Cards you only scanned here are removed${manabox && D.myScenes().length ? ', but your scenes stay' : ''}.</p>
           <button data-add>Add to what I have</button><p class="dim">Cards already here are counted again.${had ? ` ${had} deck${had === 1 ? ' you already have is' : 's you already have are'} skipped.` : ''}</p>` : '<button class="go" data-add>Import</button>'}
         <button data-x>Cancel</button></div>`;
       sheet.onclick = async ev => {
@@ -400,7 +476,10 @@ function showMore() {
         sheet.onclick = null;
         try {
           if (!swap) { await D.addDecks(decks); await D.change(list); sheet.close(); return toast(`${say(decks)} added`); }
-          const old = await D.replaceAll({ cards: D.asRows(list), decks: all });
+          // ManaBox doesn't know about scenes, so keep them and count their cards once
+          const kept = manabox ? D.myScenes().map(d => ({ ...d, used: [] })) : [];
+          const old = await D.replaceAll({ cards: D.asRows(list), decks: [...all, ...kept] });
+          for (const d of kept) await D.absorb(d.uid);
           sheet.innerHTML = `<div class="card"><h2>Collection replaced</h2><p>You now have ${say(all)}.</p><button class="go" data-x>Done</button><button data-back>Undo</button></div>`;
           sheet.onclick = async e => {
             if (e.target.closest('[data-back]')) { try { await D.replaceAll(old); toast('Your old collection is back'); } catch { return toast('Not put back. Try again.'); } sheet.close(); }
@@ -552,10 +631,10 @@ function route() {
   if (sheet.open) sheet.close();
   if (!scan && stream) stop();
   $('scan').hidden = !scan; view.hidden = scan; view.onclick = null; scrollTo(0, 0);
-  for (const a of document.querySelectorAll('nav a')) a.hash === '#' + (/^(set-|deck|up-)/.test(h) ? 'sets' : h) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  for (const a of document.querySelectorAll('nav a')) a.hash === '#' + (/^(set-|deck|up-|scene)/.test(h) ? 'sets' : h) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   const fail = e => { console.error(e); view.innerHTML = '<p class="pad">That didn’t load. Check your connection and try again.</p>'; };
   if (scan) { prepare().catch(() => {}); return; } // load the reader before the camera starts
-  Promise.resolve(h.startsWith('set-') ? showSet(h.slice(4)) : h === 'decks' ? showDecks() : h.startsWith('deck-') ? showDeck(h.slice(5)) : h.startsWith('up-') ? showUpgrade(h.slice(3)) : h === 'find' ? showFind() : h === 'more' ? showMore() : showSets()).catch(fail);
+  Promise.resolve(h.startsWith('set-') ? showSet(h.slice(4)) : h === 'decks' ? showDecks() : h === 'scenes' ? showScenes() : h.startsWith('scene_') ? showScene(h) : h.startsWith('deck-') ? showDeck(h.slice(5)) : h.startsWith('up-') ? showUpgrade(h.slice(3)) : h === 'find' ? showFind() : h === 'more' ? showMore() : showSets()).catch(fail);
 }
 try {
   await Promise.all([D.loadMeta(), D.openCollection()]);
