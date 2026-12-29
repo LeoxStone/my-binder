@@ -1,20 +1,22 @@
-import json,sys,re,io,tarfile,collections
+import json,sys,re,collections
 sys.path.insert(0,'tools'); import build as B
-d=json.loads(B.fetch("https://mtgjson.com/api/v5/DeckList.json"))["data"]
-print("TYPES",collections.Counter(x["type"] for x in d).most_common())
-hit=[x for x in d if 'scene' in (x["type"]+x["name"]).lower()]
-print("SCENE DECKS",len(hit)); names={x["fileName"] for x in hit}
-for x in hit: print("  ",x["code"],x["fileName"],"|",x["name"],"|",x["type"],x["releaseDate"])
-tar=tarfile.open(fileobj=io.BytesIO(B.fetch("https://mtgjson.com/api/v5/AllDeckFiles.tar.gz")))
-import pathlib
-for m in tar:
-    if pathlib.Path(m.name).stem in names:
-        k=json.load(tar.extractfile(m))["data"]
-        print("BOX",k["name"],{b:[(c["name"],c["setCode"],c["number"],c.get("isFoil"),c["count"],bool(c["identifiers"].get("scryfallId"))) for c in v] for b,v in k.items() if isinstance(v,list) and v and isinstance(v[0],dict)})
 bulk=json.loads(B.fetch("https://api.scryfall.com/bulk-data"))["data"]
-cards=B.iter_cards(B.fetch(next(b for b in bulk if b["type"]=="default_cards")["jsonl_download_uri"]))
-c2=collections.defaultdict(list)
+get=lambda t:B.iter_cards(B.fetch(next(b for b in bulk if b["type"]==t)["jsonl_download_uri"]))
+cards=list(get("default_cards")); ill=collections.defaultdict(list); byid={}
 for c in cards:
-    for p in c.get("promo_types") or []:
-        if 'scene' in p: c2[(c["set"],c["set_name"],p)].append((c["collector_number"],c["name"],c.get("artist"),"".join(f[0] for f in c["finishes"])))
-for k,v in c2.items(): print("PROMO",k,len(v),v)
+    byid[c["id"]]=c
+    for f in [c]+(c.get("card_faces") or []):
+        if f.get("illustration_id"): ill[f["illustration_id"]].append(c)
+tags=list(get("art_tags")); up={t["id"]:t for t in tags}
+sc=[t for t in tags if re.search(r"scene|panorama|triptych|connected",t["slug"])]
+print("ART TAGS",len(sc)); print({k:v for k,v in sc[0].items() if k!='taggings'} if sc else '')
+for t in sc[:90]:
+    g=t.get("taggings") or []; s=collections.Counter(c["set"] for x in g for c in {c["id"]:c for c in ill.get(x.get("illustration_id"),[])}.values())
+    print(" ",t["slug"],len(g),[up[p]["slug"] for p in t.get("parent_ids") or [] if p in up],dict(s.most_common(6)))
+sl=json.loads(B.fetch("https://mtgjson.com/api/v5/SetList.json"))["data"]
+n=0
+for s in sl:
+    for p in s.get("sealedProduct") or []:
+        if 'scene' in p["name"].lower():
+            n+=1; print("SEALED",s["code"],p["name"],p.get("category"),p.get("subtype"),json.dumps(p.get("contents"))[:700])
+print("sealed",n)
