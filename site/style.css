@@ -96,3 +96,4 @@ label select{width:100%;margin-top:4px}
 
 .listhead{display:flex;justify-content:space-between;align-items:center;padding:20px 16px 4px}.listhead button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .tick input{flex:none}
+.plain{margin:0;padding-inline-start:20px;display:grid;gap:4px;max-height:40dvh;overflow:auto}

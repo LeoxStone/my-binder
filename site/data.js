@@ -130,6 +130,29 @@ export async function absorb(uid) {
   await saveDecks([[uid, { ...d, used: [...(d.used ?? []), ...rows] }]]);
   await change(rows.map(r => ({ card: asCard(r), fin: r.fin, by: -r.qty })));
 }
+/** Finds precons whose cards are nearly all among the single cards and makes each one a deck.
+ *  skip: precon keys to leave alone. Returns [{deck, filled}]; filled counts cards added from the official list. */
+export async function gather(skip = new Set()) {
+  if (owned.size < 50) return [];
+  const all = await loadPrecons(), out = [];
+  // A Collector's Edition has the same cards, so either one stands for both
+  const twin = p => `${p.set}|${norm(p.name).replace(/ collectors edition$/, '')}`;
+  for (;;) {
+    const have = new Map(); // "set:number" -> finishes held
+    for (const o of owned.values()) { const k = `${o.set}:${o.num}`; have.set(k, (have.get(k) ?? '') + o.fin); }
+    const taken = new Set([...skip, ...[...decks.values()].map(d => d.key)]);
+    const done = new Set(all.filter(p => taken.has(p.key)).map(twin));
+    const best = all.filter(p => !done.has(twin(p))).map(p => {
+      const one = p.list.filter(r => r.qty === 1), got = one.filter(r => have.has(`${r.set}:${r.num}`)); // basic lands prove nothing
+      return { p, part: got.length / one.length, fin: got.filter(r => have.get(`${r.set}:${r.num}`).includes(r.fin)).length };
+    }).filter(m => m.part >= .9).sort((a, b) => b.part - a.part || b.fin - a.fin || a.p.name.length - b.p.name.length)[0];
+    if (!best) return out;
+    const d = await ownDeck(best.p);
+    await absorb(d.uid);
+    const now = decks.get(d.uid);
+    out.push({ deck: now, filled: deckSize(now) - (now.used ?? []).reduce((n, r) => n + r.qty, 0) });
+  }
+}
 /** Precon products have sets of their own, such as Bloomburrow Commander beside Bloomburrow. */
 export const isPreconSet = code => meta.sets.get(code)?.type === 'commander';
 export const singlesIn = code => [...owned.values()].filter(o => o.set === code);

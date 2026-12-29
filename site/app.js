@@ -1,6 +1,6 @@
-import * as D from './data.js?v=5';
-import { load, plan, canon, BRACKETS } from './upgrade.js?v=5';
-import { identify, prepare, Watcher, RATIO } from './scan.js?v=5';
+import * as D from './data.js?v=6';
+import { load, plan, canon, BRACKETS } from './upgrade.js?v=6';
+import { identify, prepare, Watcher, RATIO } from './scan.js?v=6';
 
 const $ = id => document.getElementById(id), view = $('view'), sheet = $('sheet');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -64,6 +64,35 @@ function askClear(code, after) {
   };
   if (!sheet.open) sheet.showModal();
 }
+// Turns complete precons found among the single cards into decks, and says so
+const passed = () => { try { return JSON.parse(pref.get('passed', '[]')); } catch { return []; } };
+const passOn = keys => pref.set('passed', JSON.stringify([...new Set([...passed(), ...keys])])); // don't gather these again by itself
+let gathering = false;
+async function gatherDecks(redraw) {
+  if (gathering || sheet.open) return;
+  gathering = true;
+  let found = [];
+  try { found = await D.gather(new Set(passed())); } catch (e) { console.error(e); }
+  gathering = false;
+  if (!found.length) return;
+  const at = location.hash; redraw();
+  if (sheet.open) return;
+  const many = found.length > 1;
+  onChange = null;
+  sheet.innerHTML = `<div class="card"><h2>You own ${many ? `${found.length} precons` : `the ${esc(found[0].deck.name)} precon`}</h2>
+    <p>Their cards were in your collection one by one. I moved them into Precon decks, so they no longer count as single cards.</p>
+    <ul class="plain">${found.map(f => `<li><b>${esc(f.deck.name)}</b>${f.filled ? `<span class="dim"> ${f.filled} of its ${D.deckSize(f.deck)} cards weren’t in your singles, so they were filled in</span>` : ''}</li>`).join('')}</ul>
+    <button class="go" data-see>See my decks</button><button data-back>Undo</button></div>`;
+  sheet.onclick = async e => {
+    if (e.target.closest('[data-back]')) {
+      sheet.onclick = null;
+      try { for (const f of found) await D.dropDeck(f.deck.uid); passOn(found.map(f => f.deck.key)); toast('Back to single cards'); } catch { toast('Not undone. Try again.'); }
+      sheet.close(); if (location.hash === at) redraw();
+    } else if (e.target.closest('[data-see]')) { sheet.close(); location.hash = '#decks'; }
+    else if (e.target === sheet) sheet.close();
+  };
+  sheet.showModal();
+}
 let turn = 0;
 async function showSets(editing = false) {
   const me = ++turn, every = [...tally()].map(([code, t]) => ({ s: setOf(code), ...t })).sort(newest), have = every.filter(h => !D.isPreconSet(h.s.code)), loose = every.filter(h => D.isPreconSet(h.s.code));
@@ -84,6 +113,7 @@ async function showSets(editing = false) {
   $('mine').innerHTML = info.map(h => setRow(h.s, h.n, usd(h.w.tcg), editing)).join('');
   const find = () => { const q = $('setq').value.trim().toLowerCase(); $('others').innerHTML = q.length < 2 ? '' : [...D.meta.sets.values()].filter(s => s.name.toLowerCase().includes(q) || s.code === q).slice(0, 40).map(s => setRow(s)).join('') || '<li class="dim">No set with that name</li>'; };
   $('setq').oninput = find;
+  if (!editing) gatherDecks(() => showSets());
 }
 
 // ---- one set -----------------------------------------------------------
@@ -187,6 +217,7 @@ async function showDecks() {
   if (mine.length) { $('w-tcg').textContent = usd(vals.reduce((n, v) => n + v.tcg, 0)); $('w-ck').textContent = D.meta.ck ? usd(vals.reduce((n, v) => n + v.ck, 0)) : '–'; }
   $('mydecks').innerHTML = mine.map((d, i) => deckRow(`href="#deck-${esc(d.uid)}"`, art[i], d, usd(vals[i].tcg))).join('');
   // Single cards from precon sets live here, not in the Binder's list of sets
+  gatherDecks(showDecks);
   const loose = [...tally()].map(([code, t]) => ({ s: setOf(code), ...t })).filter(h => D.isPreconSet(h.s.code)).sort(newest);
   if (!loose.length) return;
   const info = await setInfo(loose), found = await Promise.all(loose.map(h => D.preconsWith(h.rows).catch(() => [])));
@@ -213,7 +244,7 @@ async function showDeck(uid) {
     onChange = null;
     sheet.innerHTML = `<div class="card"><h2>Remove ${esc(d.name)}?</h2><p>All ${D.deckSize(d)} cards leave your collection. ${used ? `The ${used} you had moved in go back to your single cards.` : 'Cards you added one by one stay.'}</p><button class="go" data-yes>Remove deck</button><button data-x>Keep it</button></div>`;
     sheet.onclick = async e => {
-      if (e.target.closest('[data-yes]')) { try { await D.dropDeck(uid); toast('Deck removed'); location.hash = '#decks'; } catch { toast('Not removed. Try again.'); } sheet.close(); }
+      if (e.target.closest('[data-yes]')) { try { await D.dropDeck(uid); passOn([d.key]); toast('Deck removed'); location.hash = '#decks'; } catch { toast('Not removed. Try again.'); } sheet.close(); }
       else if (e.target === sheet || e.target.closest('[data-x]')) sheet.close();
     };
     sheet.showModal();
