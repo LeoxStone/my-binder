@@ -105,7 +105,46 @@ export async function ownDeck(p) {
   await saveDecks([[d.uid, d]]);
   return d;
 }
-export const dropDeck = uid => saveDecks([[uid, null]]);
+// Removing a deck gives back the single cards that were moved into it
+export async function dropDeck(uid) {
+  const used = decks.get(uid)?.used ?? [];
+  await saveDecks([[uid, null]]);
+  if (used.length) await change(used.map(u => ({ card: asCard(u), fin: u.fin, by: u.qty })));
+}
+/** Single cards that are the same printing as cards in this deck: likely the deck's own cards, scanned one by one. */
+export function spares(d) {
+  const out = [], left = new Map();
+  for (const r of d.cards ?? []) left.set(r.id, (left.get(r.id) ?? 0) + r.qty);
+  for (const u of d.used ?? []) left.set(u.id, (left.get(u.id) ?? 0) - u.qty);
+  // A card swapped out of the deck is a real single, not a double
+  for (const s of d.swaps ?? []) left.delete(s.out.id);
+  for (const o of owned.values()) {
+    const n = Math.min(o.qty, left.get(o.id) ?? 0);
+    if (n > 0) { out.push({ id: o.id, fin: o.fin, set: o.set, num: o.num, name: o.name, qty: n }); left.set(o.id, left.get(o.id) - n); }
+  }
+  return out;
+}
+export async function absorb(uid) {
+  const d = decks.get(uid), rows = spares(d);
+  if (!rows.length) return;
+  await saveDecks([[uid, { ...d, used: [...(d.used ?? []), ...rows] }]]);
+  await change(rows.map(r => ({ card: asCard(r), fin: r.fin, by: -r.qty })));
+}
+/** Precon products have sets of their own, such as Bloomburrow Commander beside Bloomburrow. */
+export const isPreconSet = code => meta.sets.get(code)?.type === 'commander';
+export const singlesIn = code => [...owned.values()].filter(o => o.set === code);
+/** Takes every single card of a set out; returns what was there so it can be put back. */
+export async function clearSet(code) {
+  const rows = singlesIn(code);
+  await change(rows.map(r => ({ card: asCard(r), fin: r.fin, by: -r.qty })));
+  return rows;
+}
+export const putBack = rows => change(rows.map(r => ({ card: asCard(r), fin: r.fin, by: r.qty })));
+/** Which precons these cards come in, most cards first: [{deck, n}] */
+export async function preconsWith(rows) {
+  const at = new Set(rows.map(r => `${r.set}:${r.num}`));
+  return (await loadPrecons()).map(deck => ({ deck, n: deck.list.filter(r => at.has(`${r.set}:${r.num}`)).length })).filter(x => x.n).sort((a, b) => b.n - a.n);
+}
 async function saveDecks(entries) {
   await save(entries, deckDb, 'decks');
   for (const [k, v] of entries) v ? decks.set(k, v) : decks.delete(k);
@@ -176,6 +215,30 @@ async function apply(list) { // [{card, fin, by}]
 export const exportRows = () => [['Name', 'Set code', 'Collector number', 'Foil', 'Quantity', 'Scryfall ID', 'Precon deck', 'Precon ID'],
   ...[...owned.values()].map(o => row(o)), ...[...decks.values()].flatMap(d => d.cards.map(o => row(o, d.name, d.uid)))];
 const row = (o, deck = '', uid = '') => [o.name, o.set.toUpperCase(), o.num, { n: 'normal', f: 'foil', e: 'etched' }[o.fin], o.qty, o.id, deck, uid];
+/** Swaps the whole collection for another; returns the old one so it can be undone. */
+export function replaceAll({ cards, decks: ds }) {
+  const go = async () => {
+    const old = { cards: [...owned.values()], decks: [...decks.values()] };
+    const put = (base, name, rows) => new Promise((ok, no) => {
+      const t = base.transaction(name, 'readwrite'), s = t.objectStore(name); s.clear();
+      for (const [k, v] of rows) s.put(v, k);
+      t.oncomplete = ok; t.onerror = t.onabort = () => no(t.error);
+    });
+    const c = cards.map(o => [`${o.id}|${o.fin}`, o]), d = ds.map(o => [o.uid, o]);
+    await put(deckDb, 'decks', d);
+    try { await put(db, 'cards', c); } catch (e) { await put(deckDb, 'decks', old.decks.map(o => [o.uid, o])); throw e; }
+    owned.clear(); decks.clear();
+    for (const [k, v] of c) owned.set(k, v);
+    for (const [k, v] of d) decks.set(k, v);
+    return old;
+  };
+  const p = queue.then(go); queue = p.catch(() => {}); return p;
+}
+export const asRows = list => { // [{card, fin, by}] as saved cards, copies added up
+  const m = new Map();
+  for (const { card: c, fin, by } of list) { const k = `${c.id}|${fin}`, o = m.get(k); if (o) o.qty += by; else m.set(k, { id: c.id, fin, set: c.set, num: c.num, name: c.name, added: Date.now(), qty: by }); }
+  return [...m.values()];
+};
 export const addDecks = list => saveDecks(list.map(d => [d.uid, d]));
 export const toCSV = rows => rows.map(r => r.map(v => /[",\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\n');
 export function parseCSV(text) {
@@ -195,27 +258,38 @@ export function parseCSV(text) {
 // Reads this app's own backup or a ManaBox export: both carry set code and Scryfall ID.
 export async function readImport(text) {
   const [head, ...rows] = parseCSV(text), col = n => head?.findIndex(h => h.trim().toLowerCase() === n) ?? -1;
-  const [iSet, iNum, iFoil, iQty, iId, iDeck, iUid] = ['set code', 'collector number', 'foil', 'quantity', 'scryfall id', 'precon deck', 'precon id'].map(col);
+  const [iSet, iNum, iFoil, iQty, iId, iDeck, iUid, iBinder, iKind] = ['set code', 'collector number', 'foil', 'quantity', 'scryfall id', 'precon deck', 'precon id', 'binder name', 'binder type'].map(col);
   if (iSet < 0 || iQty < 0 || (iId < 0 && iNum < 0)) throw new Error('This file needs Set code, Quantity, and Collector number or Scryfall ID columns.');
-  const list = [], found = new Map(); let skipped = 0;
+  const list = [], found = new Map(), missed = []; let skipped = 0;
   await Promise.all([...new Set(rows.map(r => r[iSet].toLowerCase()))].filter(s => meta.sets.has(s)).map(s => loadSet(s)));
   for (const r of rows) {
     const code = r[iSet].toLowerCase(), cards = meta.sets.has(code) ? await loadSet(code) : [];
     const card = cards.find(c => c.id === r[iId]) ?? cards.find(c => c.num === r[iNum]);
     const by = parseInt(r[iQty], 10), foil = (r[iFoil] ?? '').toLowerCase();
-    const fin = foil === 'foil' || foil === 'true' ? 'f' : foil === 'etched' ? 'e' : 'n', uid = iUid < 0 ? '' : r[iUid];
-    if (!card || !(by > 0)) skipped++;
+    const fin = foil === 'foil' || foil === 'true' ? 'f' : foil === 'etched' ? 'e' : 'n', inDeck = iKind >= 0 && r[iKind] === 'deck' && norm(r[iBinder]);
+    // ManaBox says which cards are in a deck; its name makes a steady id, so importing twice doesn't double it
+    const uid = iUid >= 0 && r[iUid] ? r[iUid] : inDeck ? `mb_${inDeck.replace(/ /g, '_')}-manabox` : '';
+    if (!card || !(by > 0)) { skipped += by > 0 ? by : 1; missed.push({ name: r[col('name')] ?? '', token: /^t\w{3}$/i.test(code) && !meta.sets.has(code) }); }
     else if (!uid) list.push({ card, by, fin });
     else {
-      const d = found.get(uid) ?? found.set(uid, { uid, key: uid.replace(/-[^-]*$/, ''), name: r[iDeck], set: '', date: '', leaders: [], cards: [], added: Date.now() }).get(uid);
-      d.cards.push({ id: card.id, fin, set: card.set, num: card.num, name: card.name, qty: by });
+      const d = found.get(uid) ?? found.set(uid, { uid, key: uid.replace(/-[^-]*$/, ''), name: (inDeck ? r[iBinder] : r[iDeck]).trim(), manabox: !!inDeck, set: '', date: '', leaders: [], cards: [], added: Date.now() }).get(uid);
+      const twin = d.cards.find(c => c.id === card.id && c.fin === fin);
+      if (twin) twin.qty += by; else d.cards.push({ id: card.id, fin, set: card.set, num: card.num, name: card.name, qty: by });
     }
   }
   const known = found.size ? await loadPrecons().catch(() => []) : [];
   for (const d of found.values()) {
-    const p = known.find(x => x.key === d.key);
+    let p = known.find(x => x.key === d.key);
+    if (d.manabox) { // which precon is it? The one sharing most cards, helped by the name
+      const at = new Set(d.cards.map(c => `${c.set}:${c.num}`));
+      const best = known.map(x => ({ x, same: norm(x.name) === norm(d.name), n: x.list.filter(r => at.has(`${r.set}:${r.num}`)).length / x.list.length }))
+        .filter(m => m.n >= (m.same ? .2 : .6)).sort((a, b) => b.same - a.same || b.n - a.n)[0];
+      p = best?.x;
+      if (p) { d.key = p.key; d.name = p.name; }
+    }
     if (p) Object.assign(d, { set: p.set, date: p.date, leaders: [...new Set(d.cards.filter(c => p.leaders.includes(c.name)).map(c => c.id))] });
   }
   // A deck that is already here is the same deck, not a second copy
-  return { list, skipped, decks: [...found.values()].filter(d => !decks.has(d.uid)) };
+  const fresh = [...found.values()], tokens = missed.filter(m => m.token).length;
+  return { list, skipped, missed, tokens, all: fresh, decks: fresh.filter(d => !decks.has(d.uid) && !(d.manabox && [...decks.values()].some(o => o.key === d.key))) };
 }
