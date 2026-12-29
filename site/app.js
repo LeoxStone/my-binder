@@ -1,5 +1,5 @@
-import * as D from './data.js';
-import { identify, prepare, Watcher, RATIO } from './scan.js';
+import * as D from './data.js?v=3';
+import { identify, prepare, Watcher, RATIO } from './scan.js?v=3';
 
 const $ = id => document.getElementById(id), view = $('view'), sheet = $('sheet');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -14,7 +14,7 @@ const pic = (c, size, alt = '') => c.img ? `<img loading="lazy" src="${esc(D.img
 // ---- binder ------------------------------------------------------------
 function tally() { // per set: distinct cards held and what they are worth
   const by = new Map();
-  for (const o of D.owned.values()) { const s = by.get(o.set) ?? by.set(o.set, { ids: new Set(), rows: [] }).get(o.set); s.ids.add(o.id); s.rows.push(o); }
+  for (const o of D.everything()) { const s = by.get(o.set) ?? by.set(o.set, { ids: new Set(), rows: [] }).get(o.set); s.ids.add(o.id); s.rows.push(o); }
   return by;
 }
 const worth = async rows => {
@@ -23,14 +23,21 @@ const worth = async rows => {
   for (const o of rows) { const c = cards.get(o.id); if (c) for (const s of ['tcg', 'ck']) t[s] += (D.price(c, s, o.fin) ?? 0) * o.qty; }
   return t;
 };
+const worthAll = async rows => { // any mix of sets
+  const by = new Map(), t = { tcg: 0, ck: 0 };
+  for (const r of rows) (by.get(r.set) ?? by.set(r.set, []).get(r.set)).push(r);
+  for (const w of await Promise.all([...by.values()].map(worth))) { t.tcg += w.tcg; t.ck += w.ck; }
+  return t;
+};
 const icon = s => s.icon ? `<img class="icon" loading="lazy" alt="" src="${esc(s.icon)}">` : '<span></span>';
 let turn = 0;
 async function showSets() {
   const me = ++turn, by = tally(), have = [...by].map(([code, t]) => ({ s: setOf(code), ...t })).sort((a, b) => b.s.date?.localeCompare(a.s.date ?? '') || 0);
-  const total = [...D.owned.values()].reduce((n, o) => n + o.qty, 0);
+  const total = D.everything().reduce((n, o) => n + o.qty, 0);
   view.innerHTML = `<div class="head"><h1>My Binder</h1><p class="dim">${total.toLocaleString()} card${total === 1 ? '' : 's'} in ${by.size} set${by.size === 1 ? '' : 's'}</p>
     <div class="worth"><div><span class="dim">TCGplayer</span><b id="w-tcg">…</b></div><div><span class="dim">Card Kingdom</span><b id="w-ck">…</b></div></div></div>
     ${have.length ? '' : '<div class="pad stack"><h2>Start with one card</h2><p>Scan it and its set appears here, with the ones you’re missing.</p><a class="btn go" href="#scan">Scan a card</a></div>'}
+    <ul class="rows"><li><a href="#decks"><span></span><span><b>Precon decks</b><span class="dim">${D.decks.size ? `${D.decks.size} owned` : 'Scan a commander to add its whole deck'}</span></span><span class="num" id="w-decks"></span></a></li></ul>
     <ul class="rows" id="mine"></ul><div class="pad"><input type="search" id="setq" placeholder="Find any set" aria-label="Find any set"></div><ul class="rows" id="others"></ul>`;
   const row = (s, n, val = '') => `<li><a href="#set-${s.code}">${icon(s)}<span><b>${esc(s.name)}</b><span class="dim">${n == null ? `${s.date.slice(0, 4)}, ${s.main} cards` : `${n} of ${s.main} collected`}</span>${n == null ? '' : `<span class="bar" style="display:block"><i style="width:${Math.min(100, 100 * n / (s.main || 1))}%"></i></span>`}</span><span class="num" id="v-${s.code}">${val}</span></a></li>`;
   const sum = { tcg: 0, ck: 0 };
@@ -39,7 +46,9 @@ async function showSets() {
     sum.tcg += w.tcg; sum.ck += w.ck;
     return { ...h, w, n: cards.length ? cards.filter(c => c.main && h.ids.has(c.id)).length : h.ids.size };
   }));
+  const dw = await worthAll([...D.decks.values()].flatMap(d => d.cards));
   if (me !== turn) return;
+  if (D.decks.size) $('w-decks').textContent = usd(dw.tcg);
   $('w-tcg').textContent = usd(sum.tcg); $('w-ck').textContent = D.meta.ck ? usd(sum.ck) : '–';
   $('mine').innerHTML = info.map(h => row(h.s, h.n, usd(h.w.tcg))).join('');
   const find = () => { const q = $('setq').value.trim().toLowerCase(); $('others').innerHTML = q.length < 2 ? '' : [...D.meta.sets.values()].filter(s => s.name.toLowerCase().includes(q) || s.code === q).slice(0, 40).map(s => row(s)).join('') || '<li class="dim">No set with that name</li>'; };
@@ -54,9 +63,9 @@ async function showSet(code) {
   if (me !== turn) return;
   let show = pref.get('show', 'all'), extras = pref.get('extras', '0') === '1', sort = pref.get('sort', 'num');
   const draw = () => {
-    const pool = all.filter(c => extras || c.main), gone = pool.filter(c => !D.qty(c.id)), have = pool.length - gone.length;
+    const pool = all.filter(c => extras || c.main), gone = pool.filter(c => !D.total(c.id)), have = pool.length - gone.length;
     const cost = shop => gone.reduce((t, c) => t + (D.cheapest(c, shop) ?? 0), 0);
-    let list = show === 'gone' ? gone : show === 'have' ? pool.filter(c => D.qty(c.id)) : pool;
+    let list = show === 'gone' ? gone : show === 'have' ? pool.filter(c => D.total(c.id)) : pool;
     if (sort === 'price') list = [...list].sort((a, b) => (D.cheapest(b, 'tcg') ?? 0) - (D.cheapest(a, 'tcg') ?? 0));
     const b = (id, on, t) => `<button data-do="${id}" aria-pressed="${on}">${t}</button>`;
     view.innerHTML = `<div class="head"><p class="dim"><a href="#sets">All sets</a></p><h1>${esc(s.name)}</h1><p>${have} of ${pool.length} collected, ${gone.length} missing</p>
@@ -64,7 +73,7 @@ async function showSet(code) {
       ${gone.length ? `<div class="worth"><div><span class="dim">To finish, TCGplayer</span><b>${usd(cost('tcg'))}</b></div><div><span class="dim">To finish, Card Kingdom</span><b>${D.meta.ck ? usd(cost('ck')) : '–'}</b></div></div>` : ''}</div>
       <div class="tabs">${b('all', show === 'all', 'All')}${b('have', show === 'have', 'Have')}${b('gone', show === 'gone', 'Missing')}
       ${b('sort', sort === 'price', 'By price')}${all.some(c => !c.main) ? b('extras', extras, 'Alt art') : ''}${gone.length ? '<button data-do="copy">Copy missing list</button>' : ''}</div>
-      <div class="grid">${list.map(c => { const n = D.qty(c.id); return `<button class="pocket${n ? '' : ' gap'}" data-id="${c.id}"><span class="slot">${n ? pic(c, 'normal', c.name) + (n > 1 ? `<em>${n}</em>` : '') : esc(c.name)}</span><span class="cap">#${esc(c.num)}<br>TCG ${usd(D.cheapest(c, 'tcg'))}<br>CK ${usd(D.cheapest(c, 'ck'))}</span></button>`; }).join('') || '<p>Nothing here.</p>'}</div>`;
+      <div class="grid">${list.map(c => { const n = D.total(c.id); return `<button class="pocket${n ? '' : ' gap'}" data-id="${c.id}"><span class="slot">${n ? pic(c, 'normal', c.name) + (n > 1 ? `<em>${n}</em>` : '') : esc(c.name)}</span><span class="cap">#${esc(c.num)}<br>TCG ${usd(D.cheapest(c, 'tcg'))}<br>CK ${usd(D.cheapest(c, 'ck'))}</span></button>`; }).join('') || '<p>Nothing here.</p>'}</div>`;
   };
   draw();
   view.onclick = async e => {
@@ -72,7 +81,7 @@ async function showSet(code) {
     if (p) return openCard(all.find(c => c.id === p.dataset.id), draw);
     if (!d) return;
     if (d === 'copy') {
-      const gone = all.filter(c => (extras || c.main) && !D.qty(c.id));
+      const gone = all.filter(c => (extras || c.main) && !D.total(c.id));
       return copy(gone.map(c => `1 ${c.name} [${code.toUpperCase()}] ${c.num}`).join('\n'), `${gone.length} missing cards copied`);
     }
     if (d === 'extras') pref.set('extras', (extras = !extras) ? '1' : '0');
@@ -91,6 +100,7 @@ function openCard(c, changed) {
     sheet.innerHTML = `<div class="card"><div class="top">${pic(c, 'normal', c.name)}<div class="stack" style="align-content:start"><h2>${esc(c.name)}</h2><p class="dim">${esc(setOf(c.set).name)} #${esc(c.num)}</p><button data-x>Close</button></div></div>
     ${D.fins(c).map(f => `<div class="fin"><b>${D.FIN[f]}</b><span class="step"><button data-f="${f}" data-by="-1" aria-label="Remove one ${D.FIN[f]}">−</button><b>${D.qty(c.id, f)}</b><button data-f="${f}" data-by="1" aria-label="Add one ${D.FIN[f]}">+</button></span>
       <span class="shops"><a target="_blank" rel="noopener" href="${esc(D.link(c, 'tcg', f))}">TCGplayer<b>${usd(D.price(c, 'tcg', f))}</b></a><a target="_blank" rel="noopener" href="${esc(D.link(c, 'ck', f))}">Card Kingdom<b>${usd(D.price(c, 'ck', f))}</b></a></span></div>`).join('')}
+    ${D.inDecks(c.id).map(x => `<p>Plus ${x.qty} in your ${esc(x.deck.name)} precon</p>`).join('')}
     <button data-prints>Other printings</button></div>`;
   };
   draw();
@@ -115,6 +125,87 @@ async function showPrints(name, pick) {
     if (e.target === sheet || e.target.closest('[data-x]')) return sheet.close();
     const b = e.target.closest('[data-i]'); if (b) pick(cards[b.dataset.i]);
   };
+}
+
+// ---- precon decks ------------------------------------------------------
+const year = d => d.date ? d.date.slice(0, 4) : '';
+const deckRow = (attr, c, d, val = '') => `<li>${attr.startsWith('href') ? `<a class="deck" ${attr}>` : `<button class="deck" ${attr}>`}${c ? pic(c, 'small') : '<span></span>'}<span><b>${esc(d.name)}</b><span class="dim">${esc(setOf(d.set).name)}${year(d) ? `, ${year(d)}` : ''}<br>${D.deckSize(d)} cards</span></span><span class="num">${val}</span>${attr.startsWith('href') ? '</a>' : '</button>'}</li>`;
+const leader = async d => (await D.deckCards({ ...d, ...(d.list ? { list: d.list.slice(0, 1) } : { cards: d.cards.filter(c => c.id === (d.leaders[0] ?? d.cards[0].id)) }) }).catch(() => []))[0]?.card;
+async function showDecks() {
+  const me = ++turn, mine = [...D.decks.values()].sort((a, b) => b.added - a.added);
+  view.innerHTML = `<div class="head"><p class="dim"><a href="#sets">Binder</a></p><h1>Precon decks</h1><p class="dim">${mine.length} owned</p>
+    ${mine.length ? '<div class="worth"><div><span class="dim">TCGplayer</span><b id="w-tcg">…</b></div><div><span class="dim">Card Kingdom</span><b id="w-ck">…</b></div></div>' : ''}</div>
+    <div class="pad stack"><button class="go" id="scandeck">Scan a commander</button></div>
+    <ul class="rows" id="mydecks"></ul><div class="pad"><input type="search" id="deckq" placeholder="Find any precon or commander" aria-label="Find any precon or commander"></div><ul class="rows" id="alldecks"></ul>`;
+  $('scandeck').onclick = () => { setMode('deck'); location.hash = '#scan'; };
+  let hits = [], asked = 0;
+  $('deckq').oninput = async () => {
+    const now = ++asked, q = D.norm($('deckq').value);
+    if (q.length < 2) return void ($('alldecks').innerHTML = '');
+    const found = (await D.loadPrecons()).filter(d => D.norm([d.name, ...d.leaders].join(' ')).includes(q)).slice(0, 25), art = await Promise.all(found.map(leader));
+    if (now !== asked || me !== turn) return;
+    hits = found;
+    $('alldecks').innerHTML = found.map((d, i) => deckRow(`data-i="${i}"`, art[i], d)).join('') || '<li class="dim">No precon with that name</li>';
+  };
+  view.onclick = e => { const b = e.target.closest('#alldecks [data-i]'); if (b) offerDeck(hits[b.dataset.i], showDecks); };
+  const [vals, art] = await Promise.all([Promise.all(mine.map(d => worthAll(d.cards))), Promise.all(mine.map(leader))]);
+  if (me !== turn) return;
+  if (mine.length) { $('w-tcg').textContent = usd(vals.reduce((n, v) => n + v.tcg, 0)); $('w-ck').textContent = D.meta.ck ? usd(vals.reduce((n, v) => n + v.ck, 0)) : '–'; }
+  $('mydecks').innerHTML = mine.map((d, i) => deckRow(`href="#deck-${esc(d.uid)}"`, art[i], d, usd(vals[i].tcg))).join('');
+}
+async function showDeck(uid) {
+  const me = ++turn, d = D.decks.get(uid);
+  if (!d) return void (location.hash = '#decks');
+  view.innerHTML = '<p class="pad">Opening deck…</p>';
+  const [rows, w] = await Promise.all([D.deckCards(d), worthAll(d.cards)]);
+  if (me !== turn) return;
+  view.innerHTML = `<div class="head"><p class="dim"><a href="#decks">Precon decks</a></p><h1>${esc(d.name)}</h1><p>${esc(setOf(d.set).name)}, ${D.deckSize(d)} cards</p>
+    <div class="worth"><div><span class="dim">TCGplayer</span><b>${usd(w.tcg)}</b></div><div><span class="dim">Card Kingdom</span><b>${D.meta.ck ? usd(w.ck) : '–'}</b></div></div></div>
+    <div class="grid">${rows.map((r, i) => `<button class="pocket" data-i="${i}"><span class="slot">${pic(r.card, 'normal', r.card.name)}${r.qty > 1 ? `<em>${r.qty}</em>` : ''}</span><span class="cap">${r.fin === 'n' ? '' : `${D.FIN[r.fin]}<br>`}TCG ${usd(D.price(r.card, 'tcg', r.fin))}<br>CK ${usd(D.price(r.card, 'ck', r.fin))}</span></button>`).join('')}</div>
+    <div class="pad stack"><button id="drop">Remove this deck</button></div>`;
+  view.onclick = e => { const p = e.target.closest('.pocket'); if (p) openCard(rows[p.dataset.i].card); };
+  $('drop').onclick = () => {
+    onChange = null;
+    sheet.innerHTML = `<div class="card"><h2>Remove ${esc(d.name)}?</h2><p>All ${D.deckSize(d)} cards leave your collection. Cards you added one by one stay.</p><button class="go" data-yes>Remove deck</button><button data-x>Keep it</button></div>`;
+    sheet.onclick = async e => {
+      if (e.target.closest('[data-yes]')) { try { await D.dropDeck(uid); toast('Deck removed'); location.hash = '#decks'; } catch { toast('Not removed. Try again.'); } sheet.close(); }
+      else if (e.target === sheet || e.target.closest('[data-x]')) sheet.close();
+    };
+    sheet.showModal();
+  };
+}
+// Shows a precon and adds all of it with one tap
+async function offerDeck(p, added) {
+  onChange = null;
+  sheet.innerHTML = '<div class="card"><h2>Opening decklist…</h2></div>'; sheet.onclick = e => { if (e.target === sheet) sheet.close(); };
+  if (!sheet.open) sheet.showModal();
+  let rows, w;
+  try { rows = await D.deckCards(p); w = await worthAll(rows); } catch { sheet.close(); return toast('That decklist didn’t load. Check your connection.'); }
+  const have = [...D.decks.values()].filter(d => d.key === p.key).length, n = D.deckSize(p);
+  sheet.innerHTML = `<div class="card"><div class="lead">${rows.filter(r => p.leaders.includes(r.card.name)).slice(0, 2).map(r => pic(r.card, 'normal', r.card.name)).join('')}</div>
+    <div><h2>${esc(p.name)}</h2><p class="dim">${esc(setOf(p.set).name)}${year(p) ? `, ${year(p)}` : ''}</p></div>
+    <p>${n} cards. TCGplayer ${usd(w.tcg)}, Card Kingdom ${D.meta.ck ? usd(w.ck) : '–'}.${p.lost ? ` ${p.lost} more couldn’t be matched.` : ''}</p>
+    ${have ? `<p><b>You already have ${have === 1 ? 'this deck' : `${have} of these`}.</b></p>` : ''}
+    <button class="go" data-yes>${have ? 'Add another copy' : `Add all ${n} cards`}</button><button data-x>Cancel</button></div>`;
+  let busyAdd = false;
+  sheet.onclick = async e => {
+    if (e.target === sheet || e.target.closest('[data-x]')) return sheet.close();
+    if (!e.target.closest('[data-yes]') || busyAdd) return;
+    busyAdd = true;
+    try { const d = await D.ownDeck(p); sheet.close(); toast(`${p.name} added`); navigator.vibrate?.(40); added?.(d); }
+    catch (err) { busyAdd = false; toast(err.message || 'Not saved: your phone’s storage may be full.'); }
+  };
+}
+// The scanned card leads, or is in, more than one precon
+async function pickDeck(card, { led, list }, added) {
+  const art = await Promise.all(list.map(leader));
+  onChange = null;
+  sheet.innerHTML = `<div class="card"><h2>${led ? 'Which deck is it?' : `${esc(card.name)} isn’t a face commander`}</h2>${led ? '' : '<p>It comes in these precons:</p>'}<ul class="rows" style="padding:0">${list.map((d, i) => deckRow(`data-i="${i}"`, art[i], d)).join('')}</ul><button data-x>Cancel</button></div>`;
+  sheet.onclick = e => {
+    if (e.target === sheet || e.target.closest('[data-x]')) return sheet.close();
+    const b = e.target.closest('[data-i]'); if (b) offerDeck(list[b.dataset.i], added);
+  };
+  if (!sheet.open) sheet.showModal();
 }
 
 // ---- find --------------------------------------------------------------
@@ -153,10 +244,10 @@ function showMore() {
   $('in').onchange = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
-      const { list, skipped } = await D.readImport(await f.text()), n = list.reduce((t, x) => t + x.by, 0);
-      sheet.innerHTML = `<div class="card"><h2>Add ${n} cards?</h2><p>${skipped ? `${skipped} rows couldn’t be matched and will be left out.` : 'Every row matched a card.'}</p><button class="go" data-yes>Add them</button><button data-x>Cancel</button></div>`;
+      const { list, skipped, decks } = await D.readImport(await f.text()), n = list.reduce((t, x) => t + x.by, 0), nd = decks.length, what = `${n} cards${nd ? ` and ${nd} precon${nd === 1 ? '' : 's'}` : ''}`;
+      sheet.innerHTML = `<div class="card"><h2>Add ${what}?</h2><p>${skipped ? `${skipped} rows couldn’t be matched and will be left out.` : 'Every row matched a card.'}</p><button class="go" data-yes>Add them</button><button data-x>Cancel</button></div>`;
       sheet.onclick = async ev => {
-        if (ev.target.closest('[data-yes]')) { if (await update(list)) toast(`${n} cards added`); sheet.close(); }
+        if (ev.target.closest('[data-yes]')) { try { await D.addDecks(decks); if (await update(list)) toast(`${what} added`); } catch { toast('Not saved: your phone’s storage may be full.'); } sheet.close(); }
         else if (ev.target === sheet || ev.target.closest('[data-x]')) sheet.close();
       };
       sheet.showModal();
@@ -166,6 +257,17 @@ function showMore() {
 
 // ---- scanner -----------------------------------------------------------
 const cam = $('cam'), hint = t => $('hint').textContent = t;
+let mode = 'card', lastLead = null;
+function setMode(m) {
+  mode = m; lastLead = null; $('seen').textContent = '';
+  for (const b of document.querySelectorAll('[data-mode]')) b.setAttribute('aria-pressed', b.dataset.mode === m);
+  for (const e of document.querySelectorAll('[data-for]')) e.hidden = e.dataset.for !== m;
+  $('session').hidden = m !== 'card'; $('result').innerHTML = ''; last = null;
+  if (stream) hint(ready());
+  if (m === 'deck') D.loadPrecons().catch(() => {});
+  if (watcher) watcher.armed = true;
+}
+const ready = () => mode === 'deck' ? 'Scan the deck’s commander' : 'Fill the frame with a card';
 let wake, stream, timer, watcher, busy = false, last = null, tries = 0, lastTry = 0, session = { n: 0, tcg: 0, ck: 0 };
 // The framed card plus some room around it, so its edges can be found when it's turned
 function crop(src, w, h, box) {
@@ -193,7 +295,7 @@ async function start() {
   if (!stream) return;
   wake = await navigator.wakeLock?.request('screen').catch(() => null); // keep the screen on while scanning
   if (!stream) { wake?.release(); return; }
-  hint('Fill the frame with a card');
+  hint(ready());
   watcher = new Watcher(); clearInterval(timer);
   timer = setInterval(() => {
     if (busy || !cam.videoWidth || sheet.open || document.hidden) return;
@@ -211,7 +313,7 @@ async function read({ shot, box }, auto) {
   if (busy) return;
   busy = true; $('seen').textContent = ''; hint('Reading…');
   try {
-    const r = await identify(shot, box, $('lock').value || null, n => $('seen').textContent = n);
+    const r = await identify(shot, box, mode === 'card' && $('lock').value || null, n => $('seen').textContent = n);
     if (!r) {
       if (++tries >= 4 && auto) { watcher.armed = false; tries = 0; hint('Can’t read it. Try more light, or use Find.'); }
       else hint(auto ? 'Still looking. Move a little closer' : 'Couldn’t read that one. Try again closer.');
@@ -220,16 +322,31 @@ async function read({ shot, box }, auto) {
     tries = 0; if (watcher) watcher.armed = false;
     if (r.missed) return hint(`${r.missed} isn’t in the set you picked`);
     $('seen').textContent = r.card.name;
+    if (mode === 'deck') return await foundLeader(r.card, auto);
     if (auto && last?.card.id === r.card.id) return hint('Same card. Tap + if it’s another copy');
     if (r.sure) await add(r.card);
     else { hint('Which printing?'); showPrints(r.card.name, c => { sheet.close(); add(c); }); }
   } catch (e) { hint(e.message || 'Something went wrong. Try again.'); if (watcher) watcher.armed = false; }
   finally { busy = false; lastTry = Date.now(); }
 }
+async function foundLeader(card, auto) {
+  if (auto && lastLead === card.name) return hint('Same card. Tap Scan now to open it again');
+  lastLead = card.name;
+  const got = await D.deckFor(card);
+  if (!got.list.length) return hint(`${card.name} doesn’t lead a precon`);
+  hint(got.led ? 'Found it' : 'Not a face commander');
+  const added = async d => {
+    hint('Deck added. Scan the next commander');
+    const c = await leader(d);
+    $('result').innerHTML = `<div class="got">${c ? pic(c, 'small') : '<span></span>'}<div><b>${esc(d.name)}</b><p class="dim">All ${D.deckSize(d)} cards added to Precon decks</p></div><div class="acts"><a class="btn go more" href="#deck-${esc(d.uid)}">See the deck</a><button data-drop="${esc(d.uid)}">Undo</button></div></div>`;
+  };
+  if (got.led && got.list.length === 1) await offerDeck(got.list[0], added); else await pickDeck(card, got, added);
+}
+for (const b of document.querySelectorAll('[data-mode]')) b.onclick = () => { if (!busy) setMode(b.dataset.mode); };
 const count = (c, fin, by) => { session.n += by; session.tcg += by * (D.price(c, 'tcg', fin) ?? 0); session.ck += by * (D.price(c, 'ck', fin) ?? 0); $('session').textContent = session.n ? `This session: ${session.n} card${session.n === 1 ? '' : 's'}, TCGplayer ${usd(Math.abs(session.tcg))}, Card Kingdom ${usd(Math.abs(session.ck))}` : ''; };
 async function add(c, by = 1) {
   const f = D.fins(c), fin = $('foil').checked ? (f.includes('f') ? 'f' : f.includes('e') ? 'e' : 'n') : f[0] ?? 'n';
-  const isNew = !D.qty(c.id);
+  const isNew = !D.total(c.id);
   if (!await update([{ card: c, fin, by }])) return;
   last = { card: c, fin, isNew, n: by }; count(c, fin, by); navigator.vibrate?.(40);
   $('frame').classList.add('ok'); setTimeout(() => $('frame').classList.remove('ok'), 500);
@@ -237,9 +354,11 @@ async function add(c, by = 1) {
 }
 function showGot() {
   const { card: c, fin, isNew } = last;
-  $('result').innerHTML = `<div class="got">${pic(c, 'small', '')}<div><b>${esc(c.name)}</b><p class="dim">${esc(setOf(c.set).name)} #${esc(c.num)}${fin === 'n' ? '' : `, ${D.FIN[fin].toLowerCase()}`}${isNew && last.n === 1 ? ', new' : `, you have ${D.qty(c.id)}`}<br>TCG ${usd(D.price(c, 'tcg', fin))}, CK ${usd(D.price(c, 'ck', fin))}</p></div><div class="acts"><button class="go more" data-g="more">+ Repeat card</button><button data-g="wrong">Wrong?</button><button data-g="undo">Undo</button></div></div>`;
+  $('result').innerHTML = `<div class="got">${pic(c, 'small', '')}<div><b>${esc(c.name)}</b><p class="dim">${esc(setOf(c.set).name)} #${esc(c.num)}${fin === 'n' ? '' : `, ${D.FIN[fin].toLowerCase()}`}${isNew && last.n === 1 ? ', new' : `, you have ${D.total(c.id)}`}<br>TCG ${usd(D.price(c, 'tcg', fin))}, CK ${usd(D.price(c, 'ck', fin))}</p></div><div class="acts"><button class="go more" data-g="more">+ Repeat card</button><button data-g="wrong">Wrong?</button><button data-g="undo">Undo</button></div></div>`;
 }
 $('result').onclick = async e => {
+  const uid = e.target.closest('[data-drop]')?.dataset.drop;
+  if (uid) { try { await D.dropDeck(uid); $('result').innerHTML = ''; lastLead = null; hint('Deck removed'); } catch { toast('Not removed. Try again.'); } return; }
   const g = e.target.closest('[data-g]')?.dataset.g; if (!g || !last) return;
   const { card, fin, n } = last;
   if (g === 'more') { if (await update([{ card, fin, by: 1 }])) { last.n++; count(card, fin, 1); navigator.vibrate?.(40); hint(`${last.n} copies added`); showGot(); } return; }
@@ -268,10 +387,10 @@ function route() {
   if (sheet.open) sheet.close();
   if (!scan && stream) stop();
   $('scan').hidden = !scan; view.hidden = scan; view.onclick = null; scrollTo(0, 0);
-  for (const a of document.querySelectorAll('nav a')) a.hash === '#' + (h.startsWith('set-') ? 'sets' : h) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  for (const a of document.querySelectorAll('nav a')) a.hash === '#' + (/^(set-|deck)/.test(h) ? 'sets' : h) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   const fail = e => { console.error(e); view.innerHTML = '<p class="pad">That didn’t load. Check your connection and try again.</p>'; };
   if (scan) { prepare().catch(() => {}); return; } // load the reader before the camera starts
-  Promise.resolve(h.startsWith('set-') ? showSet(h.slice(4)) : h === 'find' ? showFind() : h === 'more' ? showMore() : showSets()).catch(fail);
+  Promise.resolve(h.startsWith('set-') ? showSet(h.slice(4)) : h === 'decks' ? showDecks() : h.startsWith('deck-') ? showDeck(h.slice(5)) : h === 'find' ? showFind() : h === 'more' ? showMore() : showSets()).catch(fail);
 }
 try {
   await Promise.all([D.loadMeta(), D.openCollection()]);

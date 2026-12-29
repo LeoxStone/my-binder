@@ -13,12 +13,13 @@
 <link rel="apple-touch-icon" href="icons/180.png">
 <link rel="icon" href="icons/192.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Grenze:wght@600&display=swap">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <main id="view"></main>
 
 <section id="scan" hidden>
+  <div class="mode"><button data-mode="card" aria-pressed="true">Cards</button><button data-mode="deck" aria-pressed="false">Precon deck</button></div>
   <div id="stage">
     <video id="cam" playsinline muted></video>
     <div id="frame"><b id="seen"></b></div>
@@ -29,8 +30,8 @@
   <div id="result" aria-live="polite"></div>
   <div class="opts">
     <label class="tick"><input type="checkbox" id="auto" checked><span>Continuous</span></label>
-    <label class="tick"><input type="checkbox" id="foil"><span>Foils</span></label>
-    <select id="lock" aria-label="Only scan one set"></select>
+    <label class="tick" data-for="card"><input type="checkbox" id="foil"><span>Foils</span></label>
+    <select id="lock" data-for="card" aria-label="Only scan one set"></select>
   </div>
   <div class="opts">
     <button id="shoot" class="go">Scan now</button>
@@ -45,6 +46,6 @@
 </nav>
 <dialog id="sheet"></dialog>
 <div id="toast" role="status"></div>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=3"></script>
 </body>
 </html>

@@ -76,3 +76,9 @@ dialog::backdrop{background:#1d1522cc}
 #toast.on{opacity:1}
 .stack{display:grid;gap:12px}.stack .btn,.stack button{width:100%}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* precon decks */
+.mode{display:flex;gap:8px;padding:10px 16px}.mode button{flex:1}.mode button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.rows .deck{grid-template-columns:52px 1fr auto}.rows .deck img,.rows .deck>span:first-child{width:52px;border-radius:4px;aspect-ratio:63/88}
+.lead{display:flex;gap:10px}.lead img{width:112px;border-radius:7px}
+.pocket,.picks button{align-self:start}a.btn{text-decoration:none}

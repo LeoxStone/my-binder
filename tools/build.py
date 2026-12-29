@@ -142,11 +142,78 @@ def image(card):
     return 1 if url == f"https://cards.scryfall.io/small/front/{i[0]}/{i[1]}/{i}.jpg" else url or 0
 
 
+def precons(archive):
+    """Yields (file name, deck) for each printed Commander precon in MTGJSON's deck archive."""
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        for m in tar:
+            if not m.name.endswith(".json"):
+                continue
+            deck = json.load(tar.extractfile(m)).get("data") or {}
+            kind = str(deck.get("type")).lower()
+            if "commander" in kind and "mtgo" not in kind and "arena" not in kind:
+                yield Path(m.name).stem, deck
+
+
+def build_decks(decks, known):
+    """known: {scryfall id: (set, number, name)}. One compact row per deck, newest first:
+    [key, name, set, date, [commanders], [other legends], "set:number:finish:count ...", cards not found]"""
+    out = []
+    for key, d in decks:
+        leaders = d.get("commander") or d.get("displayCommander") or []
+        lead = {(c.get("identifiers") or {}).get("scryfallId") for c in leaders}
+        rows, legends, lost, seen = {}, [], 0, set()
+        for c in leaders + (d.get("mainBoard") or []):
+            sid, count = (c.get("identifiers") or {}).get("scryfallId"), int(c.get("count") or 1)
+            if c.get("side") not in (None, "a"):
+                continue  # the back of a card already counted
+            if c in leaders:
+                seen.add(sid)
+            elif sid in seen:
+                continue  # commander repeated in the main list
+            if sid not in known:
+                lost += count
+                continue
+            code, number_, name = known[sid]
+            fin = "e" if c.get("isEtched") or c.get("finishes") == ["etched"] else "f" if c.get("isFoil") else "n"
+            k = f"{code}:{number_}:{fin}"
+            rows[k] = rows.get(k, 0) + count
+            if sid not in lead and "Legendary" in (c.get("supertypes") or []) and "Creature" in str(c.get("type")):
+                legends.append(name)
+        names = list(dict.fromkeys(known[s][2] for s in (((c.get("identifiers") or {}).get("scryfallId")) for c in leaders) if s in known))
+        if names and rows:
+            out.append([key, d.get("name") or key, str(d.get("code") or "").lower(), d.get("releaseDate") or "", names,
+                        sorted(set(legends)), " ".join(f"{k}:{n}" for k, n in rows.items()), lost])
+    out.sort(key=lambda r: (r[3], r[1]), reverse=True)
+    return out
+
+
+def write_decks(out, known, live):
+    """A bad day at the source keeps yesterday's decks instead of losing them."""
+    try:
+        decks = build_decks(precons(fetch("https://mtgjson.com/api/v5/AllDeckFiles.tar.gz")), known)
+        if len(decks) < 50:
+            raise ValueError(f"only {len(decks)} decks")
+    except Exception as e:
+        print(f"Decklists unavailable: {e}", file=sys.stderr)
+        try:
+            decks = json.loads(fetch(live.rstrip("/") + "/data/decks.json", 1))
+        except Exception:
+            decks = []
+    write(Path(out) / "decks.json", decks)
+    size = lambda d: sum(int(r.rsplit(":", 1)[1]) for r in d[6].split())
+    whole = [d for d in decks if size(d) == 100]
+    print(f"{len(decks)} Commander precons, {len(whole)} with exactly 100 cards")
+    for d in [d for d in decks if size(d) != 100 or d[7]][:25]:
+        print(f"  check {d[0]}: {size(d)} cards, {d[7]} not found")
+    for d in decks[:6]:
+        print(f"  {d[3]} {d[1]}: {', '.join(d[4])}")
+
+
 def build(cards, sets, ck, source, out, now):
     out = Path(out)
     (out / "sets").mkdir(parents=True, exist_ok=True)
     info = {s["code"]: s for s in sets if not s.get("digital") and s.get("set_type") not in SKIP_TYPES}
-    by_set, index = defaultdict(list), defaultdict(list)
+    by_set, index, known = defaultdict(list), defaultdict(list), {}
     for c in cards:
         s = info.get(c["set"])
         if not s or c.get("digital") or c.get("oversized") or c.get("layout") in SKIP_LAYOUTS:
@@ -161,6 +228,7 @@ def build(cards, sets, ck, source, out, now):
             num(p.get("usd")), num(p.get("usd_foil")), num(p.get("usd_etched")),
             kn[0], kf[0], kn[1], kf[1], c.get("tcgplayer_id") or c.get("tcgplayer_etched_id") or 0,
             int(is_fancy(c)), bits, image(c)])
+        known[c["id"]] = (c["set"], c["collector_number"], c["name"])
         index[c["name"]].append(f'{c["set"]}:{c["collector_number"]}')
     order = lambda r: (int(re.sub(r"[^0-9]", "", r[1]) or 0), r[1])
     listing = []
@@ -177,7 +245,7 @@ def build(cards, sets, ck, source, out, now):
     listing.sort(key=lambda s: s[2], reverse=True)
     write(out / "names.json", [[n, " ".join(v)] for n, v in sorted(index.items())])
     write(out / "sets.json", {"at": now, "ck": source, "sets": listing})
-    return len(listing), sum(map(len, by_set.values()))
+    return len(listing), known
 
 
 def write(path, obj):
@@ -200,7 +268,9 @@ def main():
     entry = next(b for b in bulk if b["type"] == "default_cards")
     raw = fetch(entry.get("jsonl_download_uri") or entry["download_uri"])
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    n_sets, n_cards = build(iter_cards(raw), sets, ck, source, out, now)
+    n_sets, known = build(iter_cards(raw), sets, ck, source, out, now)
+    n_cards = len(known)
+    write_decks(out, known, live or "")
     listing = json.loads((Path(out) / "sets.json").read_text("utf-8"))["sets"]
     for s in [s for s in listing if s[3] in ("core", "expansion", "masters")][:40]:
         print(f"  {s[0]} {s[1]}: main {s[4]} of {s[5]}")

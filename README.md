@@ -2,6 +2,8 @@
 
 A personal Magic card scanner and collection tracker. `site/` is the app. `tools/build.py` makes its card and price files; `.github/workflows/update.yml` runs that every day and publishes everything to GitHub Pages.
 
+Scan has two modes: Cards adds one card at a time, and Precon deck adds a whole Commander precon from its commander. Decklists come from MTGJSON.
+
 ## Set up
 
 1. Put these files in a public GitHub repository, on the `main` branch.
