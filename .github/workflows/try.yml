@@ -1,0 +1,13 @@
+name: Try
+on:
+  push:
+    branches: [try]
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python tools/scene.py
